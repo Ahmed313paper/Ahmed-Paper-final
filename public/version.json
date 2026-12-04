@@ -1,0 +1,42 @@
+{
+  "latest": "3.2.0",
+  "badge": "V3.2",
+  "releaseDate": "2026-12-03",
+  "buildId": "v3.2.0",
+  "apkUrl": "https://github.com/Ahmed313paper/Ahmed-Paper-v3.1-/releases/download/v3.1/Ahmed.s.Paper.apk",
+  "downloadUrl": "https://github.com/Ahmed313paper/Ahmed-Paper-v3.1-/releases/download/v3.1/Ahmed.s.Paper.apk",
+  "changelog": {
+    "ar": [
+      "انتقال سلس وتمرير فائق الاستجابة مع مؤشر رقم صفحة عائم أثناء التصفح السريع.",
+      "واجهة رئيسية مطوّرة ببطاقة متابعة قراءة مميزة، فرز ذكي، وشريط تقدم داخلي أنيق.",
+      "هوية بصرية محدثة بالكامل مع أيقونة الإصدار الجديد وأنميشن افتتاح بالخط المائل.",
+      "تحسينات شاملة للأداء وسرعة الفتح واستقرار الذاكرة مع خصوصية محلية 100%."
+    ],
+    "en": [
+      "Silky-smooth scrolling with an interactive floating page indicator during fast navigation.",
+      "Refined library home featuring an elevated Continue Reading card, smart sorting, and sleek inner progress bars.",
+      "Refreshed V3.2 visual identity with the new app icon and clean italic brand styling.",
+      "Comprehensive performance, launch speed, and memory stability improvements with 100% local privacy."
+    ]
+  },
+  "downloads": {
+    "android": {
+      "latestUrl": "https://github.com/Ahmed313paper/Ahmed-Paper-v3.1.1-/releases/download/3.2/Ahmed.s.Paper.apk",
+      "older": [
+        {
+          "version": "V2.0",
+          "url": "https://github.com/Ahmed313paper/Ahmed-Paper/releases"
+        }
+      ]
+    },
+    "harmony": {
+      "latestUrl": "https://github.com/Ahmed313paper/Ahmed-Paper-v3.1.1-/releases/download/3.2/Ahmed.s.Paper.apk",
+      "older": [
+        {
+          "version": "V2.0",
+          "url": "https://github.com/Ahmed313paper/Ahmed-Paper/releases"
+        }
+      ]
+    }
+  }
+}
