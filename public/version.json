@@ -21,7 +21,7 @@
   },
   "downloads": {
     "android": {
-      "latestUrl": "https://github.com/Ahmed313paper/Ahmed-Paper-v3.1.1-/releases/download/3.2/Ahmed.s.Paper.apk",
+      "latestUrl": "https://github.com/Ahmed313paper/project/releases/download/v3.2/Ahmed.s.Paper.apk",
       "older": [
         {
           "version": "V2.0",
@@ -30,7 +30,7 @@
       ]
     },
     "harmony": {
-      "latestUrl": "https://github.com/Ahmed313paper/Ahmed-Paper-v3.1.1-/releases/download/3.2/Ahmed.s.Paper.apk",
+      "latestUrl": "https://github.com/Ahmed313paper/project/releases/download/v3.2/Ahmed.s.Paper.apk",
       "older": [
         {
           "version": "V2.0",
