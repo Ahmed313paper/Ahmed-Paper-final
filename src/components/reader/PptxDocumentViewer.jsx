@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  FileDown,
   Loader2,
   Maximize2,
   Minimize2,
@@ -13,7 +14,15 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../utils/i18n.js';
 import { openPptxDeck } from '../../utils/pptxParser.js';
-import { clampZoom, PINCH_RERENDER_DEBOUNCE_MS } from '../../utils/readerViewportEngine.js';
+import {
+  OFFICE_MAX_ZOOM,
+  OFFICE_MIN_ZOOM,
+  OFFICE_PAGE_GAP_PX,
+} from '../../utils/officeViewportMath.js';
+import { exportPptxToVisualPdf } from '../../utils/officePdfExport.js';
+import { useSaveGeneratedDocument } from '../../utils/pipelineContext.js';
+import { OfficePinchZoomViewport } from './OfficePinchZoomViewport.jsx';
+import { PptxSlideContent } from './PptxSlideContent.jsx';
 import { LaserOverlayCanvas, LASER_GLOW_COLORS } from './LaserOverlayCanvas.jsx';
 
 const TONE_CLASS_MAP = {
@@ -24,58 +33,43 @@ const TONE_CLASS_MAP = {
   'oled-dark': 'reader-tone-smart-dark',
 };
 
-const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
-
-function isDarkHexColor(hex) {
-  if (typeof hex !== 'string') return false;
-  const clean = hex.trim().replace(/^#/, '');
-  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return false;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return 0.299 * r + 0.587 * g + 0.114 * b < 128;
-}
-
 function PptxSlideCard({
   deck,
   slideNumber,
   isVisible,
   slideWidth = 1280,
   slideHeight = 720,
-  presentationMode = false,
+  targetWidthPx,
   paperToneClass,
   searchQuery,
 }) {
   const [slide, setSlide] = useState(null);
   const cardRef = useRef(null);
-  const [scale, setScale] = useState(0.3);
-
   const safeSlideW = Math.max(320, Number(slideWidth) || 1280);
   const safeSlideH = Math.max(180, Number(slideHeight) || 720);
+  const [scale, setScale] = useState(() =>
+    targetWidthPx > 0 ? targetWidthPx / safeSlideW : 0.3
+  );
 
   useEffect(() => {
     const el = cardRef.current;
     if (!el) return undefined;
 
     const updateFromWidth = (w) => {
-      if (w > 0) {
-        setScale(w / safeSlideW);
-      }
+      if (w > 0) setScale(w / safeSlideW);
     };
 
-    updateFromWidth(el.clientWidth || el.getBoundingClientRect().width);
+    updateFromWidth(el.clientWidth || el.getBoundingClientRect().width || targetWidthPx);
 
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = entry.contentRect.width;
-        if (w > 0) {
-          updateFromWidth(w);
-        }
+        if (w > 0) updateFromWidth(w);
       }
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [safeSlideW]);
+  }, [safeSlideW, targetWidthPx]);
 
   useEffect(() => {
     if (!deck || !isVisible) return undefined;
@@ -91,35 +85,6 @@ function PptxSlideCard({
     };
   }, [deck, slideNumber, isVisible]);
 
-  const queryLower = String(searchQuery || '').trim().toLowerCase();
-
-  const renderHighlightedText = (text) => {
-    if (!queryLower || !text) return text;
-    const lower = text.toLowerCase();
-    if (!lower.includes(queryLower)) return text;
-    const parts = [];
-    let idx = 0;
-    let key = 0;
-    while (idx < text.length) {
-      const hit = lower.indexOf(queryLower, idx);
-      if (hit === -1) {
-        parts.push(text.slice(idx));
-        break;
-      }
-      if (hit > idx) parts.push(text.slice(idx, hit));
-      parts.push(
-        <mark
-          key={key++}
-          className="bg-[#E52521]/40 text-inherit rounded-xs px-0.5"
-        >
-          {text.slice(hit, hit + queryLower.length)}
-        </mark>
-      );
-      idx = hit + queryLower.length;
-    }
-    return parts;
-  };
-
   return (
     <div
       ref={cardRef}
@@ -128,14 +93,12 @@ function PptxSlideCard({
       data-slide-height={safeSlideH}
       data-testid={`pptx-slide-${slideNumber}`}
       style={{
-        width: presentationMode
-          ? `min(100%, calc((100dvh - 116px) * ${safeSlideW / safeSlideH}))`
-          : '100%',
+        width: targetWidthPx ? `${targetWidthPx}px` : '100%',
         aspectRatio: `${safeSlideW} / ${safeSlideH}`,
         position: 'relative',
         overflow: 'hidden',
       }}
-      className={`rounded-2xl shadow-xl border border-black/10 dark:border-white/10 bg-white ${paperToneClass}`}
+      className={`rounded-xl shadow-xl border border-black/10 dark:border-white/10 bg-white ${paperToneClass}`}
     >
       <div
         dir="ltr"
@@ -146,166 +109,26 @@ function PptxSlideCard({
           left: 0,
           width: `${safeSlideW}px`,
           height: `${safeSlideH}px`,
+          minHeight: `${safeSlideH}px`,
+          overflow: 'visible',
           transform: `scale(${scale})`,
           transformOrigin: 'top left',
+          unicodeBidi: 'plaintext',
+          lineHeight: 1.25,
         }}
-        className="overflow-hidden bg-white"
+        className="bg-white"
       >
         {!isVisible || !slide ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-zinc-100 dark:bg-zinc-900 text-zinc-400">
             <span className="text-xs font-mono font-bold">Slide {slideNumber}</span>
           </div>
         ) : (
-          <div
-            className="absolute inset-0 overflow-hidden"
-            style={{
-              backgroundColor: slide.backgroundColor || '#FFFFFF',
-              backgroundImage: slide.backgroundImageUrl
-                ? `url(${slide.backgroundImageUrl})`
-                : undefined,
-              backgroundSize: 'cover',
-              backgroundPosition: 'center',
-            }}
-          >
-            {slide.elements.map((el, idx) => {
-              const boxStyle = {
-                left: `${el.box.xPct}%`,
-                top: `${el.box.yPct}%`,
-                width: `${el.box.wPct}%`,
-                height: `${el.box.hPct}%`,
-                zIndex: idx, // Preserve exact XML p:spTree element order (z-index)
-              };
-
-              if (el.type === 'image') {
-                return (
-                  <img
-                    key={`img-${idx}`}
-                    src={el.src}
-                    alt=""
-                    draggable={false}
-                    style={boxStyle}
-                    className="absolute object-contain pointer-events-none select-none"
-                  />
-                );
-              }
-
-              if (el.type === 'table') {
-                return (
-                  <div
-                    key={`tbl-${idx}`}
-                    style={boxStyle}
-                    className="absolute overflow-auto rounded-lg bg-white/95 border border-zinc-300 text-[#111827]"
-                  >
-                    <table className="w-full h-full border-collapse text-[12px]">
-                      <tbody>
-                        {el.rows.map((row, rIdx) => (
-                          <tr key={rIdx} className={rIdx === 0 ? 'bg-zinc-100 font-bold' : ''}>
-                            {row.map((cell, cIdx) => (
-                              <td
-                                key={cIdx}
-                                dir="auto"
-                                className="border border-zinc-300 px-2 py-1.5 align-top"
-                              >
-                                {renderHighlightedText(cell)}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                );
-              }
-
-              if (el.type === 'text') {
-                const darkSurface = isDarkHexColor(el.fillColor || slide.backgroundColor);
-                const fallbackTextColor = darkSurface ? '#FFFFFF' : el.isTitle ? '#111827' : '#18181B';
-                const defaultBasePx = el.isTitle
-                  ? el.placeholderType === 'subtitle'
-                    ? 20
-                    : 30
-                  : 18;
-                return (
-                  <div
-                    key={`txt-${idx}`}
-                    data-testid={`pptx-text-box-${slideNumber}-${idx}`}
-                    style={{
-                      position: 'absolute',
-                      left: `${el.box.xPct}%`,
-                      top: `${el.box.yPct}%`,
-                      width: `${el.box.wPct}%`,
-                      minHeight: `${el.box.hPct}%`,
-                      overflow: 'visible',
-                      zIndex: idx,
-                      backgroundColor: el.fillColor || 'transparent',
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg flex flex-col justify-start gap-1"
-                  >
-                    {el.paragraphs.map((para, pIdx) => {
-                      const paraHasArabic =
-                        para.isArabic || ARABIC_CHAR_RE.test(para.plainText || '');
-                      return (
-                        <p
-                          key={pIdx}
-                          dir={para.isRtl || paraHasArabic ? 'rtl' : 'ltr'}
-                          style={{
-                            textAlign: para.align,
-                            unicodeBidi: 'plaintext',
-                            lineHeight: 1.25,
-                            letterSpacing: 'normal',
-                            wordBreak: 'break-word',
-                          }}
-                          className={`m-0 ${
-                            el.isTitle ? 'font-extrabold' : 'font-normal'
-                          }`}
-                        >
-                          {para.hasBullet && <span className="me-2">•</span>}
-                          {para.runs.map((run, rIdx) => {
-                            const runHasArabic = ARABIC_CHAR_RE.test(run.text || '');
-                            const rawPx = run.fontSizePt
-                              ? run.fontSizePt * (96 / 72)
-                              : defaultBasePx;
-                            const compensatedPx = Math.max(
-                              10,
-                              Math.round(rawPx * 0.9 * 10) / 10
-                            );
-                            return (
-                              <span
-                                key={rIdx}
-                                dir={runHasArabic ? 'rtl' : undefined}
-                                style={{
-                                  unicodeBidi: 'plaintext',
-                                  lineHeight: 1.25,
-                                  letterSpacing: 'normal',
-                                  wordBreak: 'break-word',
-                                  color: run.color || fallbackTextColor,
-                                  fontWeight: run.bold ? 800 : el.isTitle ? 700 : undefined,
-                                  fontStyle: run.italic ? 'italic' : undefined,
-                                  fontSize: `${compensatedPx}px`,
-                                }}
-                              >
-                                {renderHighlightedText(run.text)}
-                              </span>
-                            );
-                          })}
-                        </p>
-                      );
-                    })}
-                  </div>
-                );
-              }
-
-              return null;
-            })}
-
-            {/* Subtle Slide Number Chip */}
-            <span
-              dir="ltr"
-              className="absolute bottom-2 right-3 px-2 py-0.5 rounded-md bg-black/55 text-white text-[10px] font-mono font-bold backdrop-blur-xs"
-            >
-              {slideNumber}
-            </span>
-          </div>
+          <PptxSlideContent
+            slide={slide}
+            slideNumber={slideNumber}
+            searchQuery={searchQuery}
+            showSlideNumberChip
+          />
         )}
       </div>
     </div>
@@ -313,10 +136,11 @@ function PptxSlideCard({
 }
 
 /**
- * Ahmed's Paper V3.0 — Fast Virtualized Client-Side PPTX Viewer
- * - Preserves slide aspect ratio (16:9, 4:3, custom)
- * - Virtualizes slides via IntersectionObserver (only active slide + 1 adjacent slide parsed/rendered)
- * - Supports continuous & landscape single-slide presentation mode, pinch-to-zoom, and Laser Pen
+ * Ahmed's Paper V3.2 — Xodo-Style 16:9 PPTX Viewer + High-DPI Visual 16:9 PDF Export
+ * - Strict Fit-to-Width floor (1.0x = 100% screen width, max 3.5x)
+ * - Smooth GPU pinch-to-zoom, double-tap 1.0x <-> 2.0x, and 2D panning
+ * - DOM-parsed PowerPoint tables (<a:tbl>) with zero raw XML
+ * - Direct visual 16:9 slide-by-slide PDF export saved to المكتبتي and opened in PDF reader
  */
 export function PptxDocumentViewer({
   bytes,
@@ -329,11 +153,14 @@ export function PptxDocumentViewer({
   onToggleLaser,
   onSelectLaserColor,
   onPageCountResolved,
+  onNotify,
 }) {
   const { lang } = useI18n();
   const isEn = lang === 'en';
-  const scrollRef = useRef(null);
-  const pinchWrapperRef = useRef(null);
+  const { saveGeneratedOutput } = useSaveGeneratedDocument();
+
+  const viewportRef = useRef(null);
+  const scrollElRef = useRef(null);
   const slideRefs = useRef(new Map());
 
   const [deck, setDeck] = useState(null);
@@ -342,16 +169,16 @@ export function PptxDocumentViewer({
   const [currentSlide, setCurrentSlide] = useState(1);
   const [visibleSlides, setVisibleSlides] = useState(() => new Set([1, 2]));
   const [presentationMode, setPresentationMode] = useState(false);
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState(OFFICE_MIN_ZOOM);
 
-  const pinchRef = useRef(null);
-  const pinchTimerRef = useRef(null);
+  const [exportProgress, setExportProgress] = useState(null); // { percent, label }
 
   useEffect(() => {
     let cancelled = false;
     let openedDeck = null;
     setStatus('loading');
     setErrorMsg('');
+    setZoom(OFFICE_MIN_ZOOM);
 
     openPptxDeck(bytes)
       .then((d) => {
@@ -383,9 +210,10 @@ export function PptxDocumentViewer({
     };
   }, [bytes, isEn, onPageCountResolved]);
 
-  // Strict slide virtualization via IntersectionObserver (only visible + 1 adjacent slide)
+  // Slide virtualization via IntersectionObserver (visible + ±1 adjacent slide)
   useEffect(() => {
-    if (!deck || presentationMode || !scrollRef.current) return undefined;
+    const rootEl = scrollElRef.current;
+    if (!deck || presentationMode || !rootEl) return undefined;
     const intersecting = new Set();
 
     const observer = new IntersectionObserver(
@@ -409,7 +237,7 @@ export function PptxDocumentViewer({
           setVisibleSlides(nextVis);
         }
       },
-      { root: scrollRef.current, rootMargin: '240px 0px', threshold: 0.05 }
+      { root: rootEl, rootMargin: '240px 0px', threshold: 0.05 }
     );
 
     for (const el of slideRefs.current.values()) {
@@ -417,7 +245,7 @@ export function PptxDocumentViewer({
     }
 
     return () => observer.disconnect();
-  }, [deck, presentationMode]);
+  }, [deck, presentationMode, status]);
 
   const goToSlide = (target) => {
     if (!deck) return;
@@ -436,45 +264,34 @@ export function PptxDocumentViewer({
     }
   };
 
-  // 2-phase 60fps CSS pinch-to-zoom
-  const handleTouchStart = (e) => {
-    if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchRef.current = {
-        startDist: Math.max(10, Math.hypot(dx, dy)),
-        startZoom: zoom,
-        lastZoom: zoom,
-      };
+  const handleSaveAsPdf = async () => {
+    if (!bytes || exportProgress) return;
+    setExportProgress({
+      percent: 4,
+      label: isEn ? 'Preparing 16:9 slide export…' : 'جاري تجهيز تصدير الشرائح...',
+    });
+    try {
+      const res = await exportPptxToVisualPdf(bytes, {
+        onProgress: (p) => setExportProgress({ percent: p.percent, label: p.label }),
+      });
+      const base = String(fileName || 'presentation').replace(/\.[^.]+$/, '');
+      const outName = `${base}.pdf`;
+      await saveGeneratedOutput?.({
+        name: outName,
+        bytes: res.bytes,
+        pageCount: res.pageCount,
+        docType: 'pdf',
+        sourceTool: 'تحويل أوفيس',
+        openImmediately: true,
+      });
+    } catch {
+      onNotify?.(
+        isEn ? 'Failed to export presentation to PDF.' : 'تعذّر تحويل العرض إلى PDF.',
+        'error'
+      );
+    } finally {
+      setExportProgress(null);
     }
-  };
-
-  const handleTouchMove = (e) => {
-    if (e.touches.length !== 2 || !pinchRef.current) return;
-    const dx = e.touches[0].clientX - e.touches[1].clientX;
-    const dy = e.touches[0].clientY - e.touches[1].clientY;
-    const dist = Math.max(10, Math.hypot(dx, dy));
-    const targetZoom = clampZoom(
-      pinchRef.current.startZoom * (dist / pinchRef.current.startDist)
-    );
-    pinchRef.current.lastZoom = targetZoom;
-    if (pinchWrapperRef.current) {
-      const rel = targetZoom / pinchRef.current.startZoom;
-      pinchWrapperRef.current.style.transform = `scale(${rel.toFixed(4)})`;
-    }
-  };
-
-  const handleTouchEnd = () => {
-    if (!pinchRef.current) return;
-    const finalZoom = pinchRef.current.lastZoom;
-    pinchRef.current = null;
-    window.clearTimeout(pinchTimerRef.current);
-    pinchTimerRef.current = window.setTimeout(() => {
-      if (pinchWrapperRef.current) {
-        pinchWrapperRef.current.style.transform = '';
-      }
-      setZoom(finalZoom);
-    }, PINCH_RERENDER_DEBOUNCE_MS);
   };
 
   const paperToneClass = useMemo(
@@ -488,19 +305,19 @@ export function PptxDocumentViewer({
       className="relative flex-1 min-h-0 flex flex-col bg-[#18181B] dark:bg-[#050507] overflow-hidden"
     >
       {/* Compact PPTX Toolbar */}
-      <div className="shrink-0 relative z-20 isolate pointer-events-auto flex items-center justify-between gap-2 px-3 py-1.5 border-b border-white/10 bg-[#111114] text-white">
-        <div className="flex items-center gap-2">
-          <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-400 text-[10px] font-extrabold tracking-wide">
+      <div className="shrink-0 relative z-20 isolate pointer-events-auto flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 border-b border-white/10 bg-[#111114] text-white">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-400 text-[10px] font-extrabold tracking-wide whitespace-nowrap">
             PPTX
           </span>
           {deck && (
-            <span dir="ltr" className="text-xs font-mono font-bold tabular-nums text-white/85">
+            <span dir="ltr" className="text-xs font-mono font-bold tabular-nums whitespace-nowrap shrink-0 text-white/85">
               {currentSlide} / {deck.slideCount}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {deck && (
             <>
               <button
@@ -508,7 +325,7 @@ export function PptxDocumentViewer({
                 disabled={currentSlide <= 1}
                 onClick={() => goToSlide(currentSlide - 1)}
                 aria-label={isEn ? 'Previous Slide' : 'الشريحة السابقة'}
-                className="w-8 h-8 rounded-lg border border-white/15 inline-flex items-center justify-center disabled:opacity-40"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/15 inline-flex items-center justify-center shrink-0 disabled:opacity-40"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -517,7 +334,7 @@ export function PptxDocumentViewer({
                 disabled={currentSlide >= deck.slideCount}
                 onClick={() => goToSlide(currentSlide + 1)}
                 aria-label={isEn ? 'Next Slide' : 'الشريحة التالية'}
-                className="w-8 h-8 rounded-lg border border-white/15 inline-flex items-center justify-center disabled:opacity-40"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/15 inline-flex items-center justify-center shrink-0 disabled:opacity-40"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -526,26 +343,40 @@ export function PptxDocumentViewer({
 
           <button
             type="button"
-            onClick={() => setZoom((z) => clampZoom(z - 0.15))}
+            disabled={zoom <= OFFICE_MIN_ZOOM + 0.01}
+            onClick={() => viewportRef.current?.stepZoom(-0.25)}
             aria-label={isEn ? 'Zoom Out' : 'تصغير'}
-            className="hidden sm:inline-flex w-8 h-8 rounded-lg border border-white/15 items-center justify-center"
+            data-testid="pptx-zoom-out-btn"
+            className="hidden sm:inline-flex w-8 h-8 rounded-lg border border-white/15 items-center justify-center disabled:opacity-35"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
+          <span
+            dir="ltr"
+            data-testid="pptx-zoom-label"
+            className="text-[11px] font-mono font-bold tabular-nums min-w-[2.5rem] sm:min-w-[2.75rem] whitespace-nowrap text-center text-white/90"
+          >
+            {Math.round(zoom * 100)}%
+          </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => clampZoom(z + 0.15))}
+            disabled={zoom >= OFFICE_MAX_ZOOM - 0.01}
+            onClick={() => viewportRef.current?.stepZoom(0.25)}
             aria-label={isEn ? 'Zoom In' : 'تكبير'}
-            className="hidden sm:inline-flex w-8 h-8 rounded-lg border border-white/15 items-center justify-center"
+            data-testid="pptx-zoom-in-btn"
+            className="hidden sm:inline-flex w-8 h-8 rounded-lg border border-white/15 items-center justify-center disabled:opacity-35"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
 
           <button
             type="button"
-            onClick={() => setPresentationMode((v) => !v)}
+            onClick={() => {
+              setPresentationMode((v) => !v);
+              setZoom(OFFICE_MIN_ZOOM);
+            }}
             data-testid="pptx-presentation-toggle"
-            className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-extrabold transition-colors ${
+            className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
               presentationMode
                 ? 'bg-amber-500 text-black'
                 : 'border border-white/15 text-white'
@@ -572,7 +403,7 @@ export function PptxDocumentViewer({
               type="button"
               onClick={onToggleLaser}
               data-testid="pptx-laser-toggle"
-              className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-extrabold transition-colors ${
+              className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
                 laserActive
                   ? 'bg-[#E52521] text-white'
                   : 'border border-white/15 text-white'
@@ -582,6 +413,21 @@ export function PptxDocumentViewer({
               <span className="hidden sm:inline">{isEn ? 'Laser' : 'ليزر'}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            disabled={status !== 'ready' || Boolean(exportProgress)}
+            onClick={handleSaveAsPdf}
+            data-testid="pptx-export-pdf-btn"
+            className="h-7 sm:h-8 px-2.5 rounded-lg bg-[#E52521] hover:bg-[#C81E1A] text-white text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
+          >
+            {exportProgress ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{isEn ? 'Save as PDF' : 'حفظ كـ PDF'}</span>
+          </button>
         </div>
       </div>
 
@@ -616,86 +462,113 @@ export function PptxDocumentViewer({
         </div>
       )}
 
-      {/* Slides Stage */}
-      <div
-        ref={scrollRef}
-        data-pdf-scroll-container="true"
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
-        className={`relative flex-1 min-h-0 overflow-auto no-scrollbar overscroll-y-contain ${
-          presentationMode ? 'px-1 sm:px-3 py-1 sm:py-2' : 'px-3 sm:px-6 py-4'
-        }`}
-      >
-        {status === 'loading' && (
-          <div className="flex flex-col items-center justify-center py-20 gap-3 text-white/70">
-            <Loader2 className="w-7 h-7 animate-spin text-[#E52521]" />
-            <p className="text-xs font-bold">
-              {isEn ? `Opening ${fileName}…` : `جاري فتح ${fileName}...`}
-            </p>
+      {/* Export Progress Banner */}
+      {exportProgress && (
+        <div
+          data-testid="pptx-export-progress"
+          className="shrink-0 px-4 py-2 bg-[#111114] border-b border-[#E52521]/35 text-white space-y-1.5"
+        >
+          <div className="flex items-center justify-between text-xs font-bold">
+            <span className="inline-flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E52521]" />
+              {exportProgress.label}
+            </span>
+            <span dir="ltr" className="font-mono tabular-nums text-white/80">
+              {exportProgress.percent}%
+            </span>
           </div>
-        )}
+          <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full bg-[#E52521] transition-all duration-150"
+              style={{ width: `${Math.max(4, exportProgress.percent)}%` }}
+            />
+          </div>
+        </div>
+      )}
 
-        {status === 'error' && (
-          <div className="max-w-md mx-auto my-14 p-5 rounded-2xl border border-[#E52521]/40 bg-[#141416] text-center space-y-2.5">
+      {/* Unified Xodo-Style Pinch-Zoom & Fit-to-Width Slides Stage */}
+      {status === 'loading' && (
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 text-white/70">
+          <Loader2 className="w-7 h-7 animate-spin text-[#E52521]" />
+          <p className="text-xs font-bold">
+            {isEn ? `Opening ${fileName}…` : `جاري فتح ${fileName}...`}
+          </p>
+        </div>
+      )}
+
+      {status === 'error' && (
+        <div className="flex-1 flex items-center justify-center p-4">
+          <div className="max-w-md w-full p-5 rounded-2xl border border-[#E52521]/40 bg-[#141416] text-center space-y-2.5">
             <AlertTriangle className="w-8 h-8 text-[#E52521] mx-auto" />
             <p className="text-sm font-extrabold text-white">{errorMsg}</p>
           </div>
-        )}
+        </div>
+      )}
 
-        {status === 'ready' && deck && (
-          <div
-            ref={pinchWrapperRef}
-            style={{
-              transformOrigin: 'top center',
-              zoom,
-            }}
-            className={
-              presentationMode
-                ? 'w-full h-full flex items-center justify-center'
-                : 'max-w-4xl mx-auto space-y-4 sm:space-y-5 pb-12'
-            }
-          >
-            {presentationMode ? (
+      {status === 'ready' && deck && (
+        <OfficePinchZoomViewport
+          ref={viewportRef}
+          scrollElementRef={scrollElRef}
+          zoom={zoom}
+          onZoomChange={setZoom}
+          centerContent={presentationMode}
+          testId="pptx-pinch-viewport"
+        >
+          {({ availableWidth, availableHeight, displayWidth }) => {
+            const slideAspect = (deck.slideWidth || 1280) / Math.max(1, deck.slideHeight || 720);
+            const presBaseW = Math.min(availableWidth, availableHeight * slideAspect);
+            const presTargetW = Math.max(240, presBaseW * zoom);
+
+            return presentationMode ? (
               <PptxSlideCard
                 deck={deck}
                 slideNumber={currentSlide}
                 isVisible
                 slideWidth={deck.slideWidth}
                 slideHeight={deck.slideHeight}
-                presentationMode
+                targetWidthPx={presTargetW}
                 paperToneClass={paperToneClass}
                 searchQuery={searchQuery}
               />
             ) : (
-              Array.from({ length: deck.slideCount }, (_, i) => i + 1).map((slideNum) => (
-                <div
-                  key={slideNum}
-                  data-slide-number={slideNum}
-                  ref={(el) => {
-                    if (el) slideRefs.current.set(slideNum, el);
-                    else slideRefs.current.delete(slideNum);
-                  }}
-                >
-                  <PptxSlideCard
-                    deck={deck}
-                    slideNumber={slideNum}
-                    isVisible={visibleSlides.has(slideNum)}
-                    slideWidth={deck.slideWidth}
-                    slideHeight={deck.slideHeight}
-                    paperToneClass={paperToneClass}
-                    searchQuery={searchQuery}
-                  />
-                </div>
-              ))
-            )}
-          </div>
-        )}
-      </div>
+              <div
+                style={{ gap: `${OFFICE_PAGE_GAP_PX}px` }}
+                className="w-full flex flex-col pb-12"
+              >
+                {Array.from({ length: deck.slideCount }, (_, i) => i + 1).map((slideNum) => (
+                  <div
+                    key={slideNum}
+                    data-slide-number={slideNum}
+                    ref={(el) => {
+                      if (el) slideRefs.current.set(slideNum, el);
+                      else slideRefs.current.delete(slideNum);
+                    }}
+                  >
+                    <PptxSlideCard
+                      deck={deck}
+                      slideNumber={slideNum}
+                      isVisible={visibleSlides.has(slideNum)}
+                      slideWidth={deck.slideWidth}
+                      slideHeight={deck.slideHeight}
+                      targetWidthPx={displayWidth}
+                      paperToneClass={paperToneClass}
+                      searchQuery={searchQuery}
+                    />
+                  </div>
+                ))}
+              </div>
+            );
+          }}
+        </OfficePinchZoomViewport>
+      )}
 
       {/* Ephemeral Vanishing Presentation Laser Pen Overlay */}
-      <LaserOverlayCanvas active={laserActive} color={laserColor} stylusOnly={stylusOnly} scrollContainerRef={scrollRef} />
+      <LaserOverlayCanvas
+        active={laserActive}
+        color={laserColor}
+        stylusOnly={stylusOnly}
+        scrollContainerRef={scrollElRef}
+      />
     </div>
   );
 }

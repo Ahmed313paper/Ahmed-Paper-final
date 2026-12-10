@@ -20,6 +20,7 @@
     "dompurify": "^3.5.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "html-to-image": "^1.11.13",
     "jszip": "^3.10.2",
     "lucide-react": "^0.546.0",
     "mammoth": "^1.13.0",

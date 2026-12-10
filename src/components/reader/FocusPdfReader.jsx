@@ -4479,7 +4479,7 @@ export default function FocusPdfReader({
                 stylusOnly={palmRejectionEnabled}
                 onToggleLaser={() => setLaserActive((v) => !v)}
                 onSelectLaserColor={setLaserColor}
-                onExportAsPdf={() => onOpenTabInTool?.('office-converter', activeTab, 'office-to-pdf')}
+                onNotify={onNotify}
               />
             ) : (
               <PptxDocumentViewer
@@ -4495,6 +4495,7 @@ export default function FocusPdfReader({
                 onPageCountResolved={(n) => {
                   if (n > 0) setPageCount(n);
                 }}
+                onNotify={onNotify}
               />
             )}
           </Suspense>

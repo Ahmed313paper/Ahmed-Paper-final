@@ -22,6 +22,11 @@ import {
   convertPdfToDocxEditable,
   convertPdfToPptx,
 } from '../../utils/officeEngine.js';
+import { openPptxDeck } from '../../utils/pptxParser.js';
+import {
+  exportDocxToVisualPdf,
+  exportPptxToVisualPdf,
+} from '../../utils/officePdfExport.js';
 import { openPdfJsDocument } from '../../utils/pdfWorker.js';
 import {
   downloadBytesDirect,
@@ -123,11 +128,13 @@ export function OfficeConverterTool({
     try {
       const lower = file.name.toLowerCase();
       const buffer = await file.arrayBuffer();
+      const u8 = new Uint8Array(buffer);
 
       if (lower.endsWith('.docx')) {
         const parsed = await parseDocxBuffer(buffer);
         setParsedPreview({
           kind: 'docx',
+          bytes: u8,
           blocks: parsed.blocks,
           isRtl: parsed.isRtl,
         });
@@ -162,42 +169,31 @@ export function OfficeConverterTool({
           isRtl: /[\u0600-\u06FF]/.test(text),
         });
       } else if (lower.endsWith('.pptx')) {
-        const JSZipMod = await import('jszip');
-        const JSZip = JSZipMod.default || JSZipMod;
-        const zip = await JSZip.loadAsync(buffer);
-        const slidePaths = Object.keys(zip.files)
-          .filter((p) => /^ppt\/slides\/slide\d+\.xml$/i.test(p))
-          .sort((a, b) => {
-            const na = Number(a.match(/slide(\d+)\.xml/i)?.[1] || 0);
-            const nb = Number(b.match(/slide(\d+)\.xml/i)?.[1] || 0);
-            return na - nb;
-          });
-        const blocks = [];
-        let allText = '';
-        for (let i = 0; i < slidePaths.length; i += 1) {
-          const xml = await zip.files[slidePaths[i]].async('string');
-          const matches = Array.from(xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)).map((m) =>
-            m[1]
-              .replace(/&amp;/g, '&')
-              .replace(/&lt;/g, '<')
-              .replace(/&gt;/g, '>')
-              .trim()
-          );
-          const slideText = matches.filter(Boolean).join(' ');
-          allText += ` ${slideText}`;
-          blocks.push({
-            type: 'sheet-title',
-            text: isEn ? `Slide ${i + 1}` : `الشريحة ${i + 1}`,
-          });
-          if (slideText) {
-            blocks.push({ type: 'paragraph', text: slideText });
+        const deck = await openPptxDeck(u8);
+        try {
+          const slideTexts = await deck.extractAllSlidesText();
+          const blocks = [];
+          let allText = '';
+          for (const s of slideTexts) {
+            allText += ` ${s.text}`;
+            blocks.push({
+              type: 'sheet-title',
+              text: isEn ? `Slide ${s.pageNumber}` : `الشريحة ${s.pageNumber}`,
+            });
+            if (s.text) {
+              blocks.push({ type: 'paragraph', text: s.text });
+            }
           }
+          setParsedPreview({
+            kind: 'pptx',
+            bytes: u8,
+            slideCount: deck.slideCount,
+            blocks: blocks.length > 0 ? blocks : [{ type: 'paragraph', text: file.name }],
+            isRtl: /[\u0600-\u06FF]/.test(allText),
+          });
+        } finally {
+          deck.revokeAll();
         }
-        setParsedPreview({
-          kind: 'pptx',
-          blocks: blocks.length > 0 ? blocks : [{ type: 'paragraph', text: file.name }],
-          isRtl: /[\u0600-\u06FF]/.test(allText),
-        });
       } else {
         onNotify?.(
           isEn
@@ -234,31 +230,60 @@ export function OfficeConverterTool({
     setProgress({ percent: 10, label: t('processing') });
 
     try {
-      const res = await convertOfficeBlocksToPdf(
-        parsedPreview.blocks,
-        { isRtl: parsedPreview.isRtl, includeHeader },
-        (p) => setProgress(p)
-      );
+      let outBytes;
+      let outputPageCount;
+      let summaryText;
+
+      if (parsedPreview.kind === 'pptx' && parsedPreview.bytes) {
+        const res = await exportPptxToVisualPdf(parsedPreview.bytes, {
+          onProgress: (p) => setProgress(p),
+        });
+        outBytes = res.bytes;
+        outputPageCount = res.pageCount;
+        summaryText = isEn
+          ? `Converted visually from ${officeFile.name} into ${outputPageCount} widescreen 16:9 slide page(s).`
+          : `تم التحويل بصرياً بدقة عالية من ${officeFile.name} إلى ${outputPageCount} شريحة عرضية 16:9.`;
+      } else if (parsedPreview.kind === 'docx' && parsedPreview.bytes) {
+        const res = await exportDocxToVisualPdf({
+          bytes: parsedPreview.bytes,
+          onProgress: (p) => setProgress(p),
+        });
+        outBytes = res.bytes;
+        outputPageCount = res.pageCount;
+        summaryText = isEn
+          ? `Converted visually from ${officeFile.name} into ${outputPageCount} A4 page(s).`
+          : `تم التحويل محلياً من ${officeFile.name} إلى ${outputPageCount} صفحة A4.`;
+      } else {
+        const res = await convertOfficeBlocksToPdf(
+          parsedPreview.blocks,
+          { isRtl: parsedPreview.isRtl, includeHeader },
+          (p) => setProgress(p)
+        );
+        outBytes = res.bytes;
+        outputPageCount = res.outputPageCount;
+        summaryText = isEn
+          ? `Converted locally from ${officeFile.name} into ${outputPageCount} A4 page(s).`
+          : `تم التحويل محلياً من ${officeFile.name} إلى ${outputPageCount} صفحة A4.`;
+      }
+
       const base = officeFile.name.replace(/\.[^.]+$/, '');
       const outName = applyAutoSuffix(`${base}.pdf`, Boolean(settings?.autoSuffixAP));
       setPdfOutput({
-        bytes: res.bytes,
+        bytes: outBytes,
         name: outName,
-        pageCount: res.outputPageCount,
-        summaryText: isEn
-          ? `Converted locally from ${officeFile.name} into ${res.outputPageCount} A4 page(s).`
-          : `تم التحويل محلياً من ${officeFile.name} إلى ${res.outputPageCount} صفحة A4.`,
+        pageCount: outputPageCount,
+        summaryText,
       });
       onLogActivity?.({
         toolId: 'office-converter',
         toolName: isEn ? 'Office ↔ PDF Converter' : 'محوّل أوفيس ↔ PDF',
         fileName: outName,
-        details: `${res.outputPageCount} ${t('pagesWord')}`,
+        details: `${outputPageCount} ${t('pagesWord')}`,
       });
       await saveGeneratedOutput({
         name: outName,
-        bytes: res.bytes,
-        pageCount: res.outputPageCount,
+        bytes: outBytes,
+        pageCount: outputPageCount,
         docType: 'pdf',
         sourceTool: 'تحويل أوفيس',
       });
@@ -462,24 +487,26 @@ export function OfficeConverterTool({
                 </div>
               </div>
 
-              <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] cursor-pointer">
-                <span className="text-xs sm:text-sm font-bold text-[#09090B] dark:text-white">
-                  {t('officeIncludeHeader')}
-                </span>
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={includeHeader}
-                  onClick={() => setIncludeHeader((v) => !v)}
-                  className={`w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 ${
-                    includeHeader
-                      ? 'bg-[#E52521] border-[#E52521] text-white'
-                      : 'border-[#D4D4D8] dark:border-[#3F3F46]'
-                  }`}
-                >
-                  {includeHeader && <Check className="w-3.5 h-3.5" />}
-                </button>
-              </label>
+              {parsedPreview.kind !== 'pptx' && parsedPreview.kind !== 'docx' && (
+                <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] cursor-pointer">
+                  <span className="text-xs sm:text-sm font-bold text-[#09090B] dark:text-white">
+                    {t('officeIncludeHeader')}
+                  </span>
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={includeHeader}
+                    onClick={() => setIncludeHeader((v) => !v)}
+                    className={`w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 ${
+                      includeHeader
+                        ? 'bg-[#E52521] border-[#E52521] text-white'
+                        : 'border-[#D4D4D8] dark:border-[#3F3F46]'
+                    }`}
+                  >
+                    {includeHeader && <Check className="w-3.5 h-3.5" />}
+                  </button>
+                </label>
+              )}
 
               <button
                 type="button"
