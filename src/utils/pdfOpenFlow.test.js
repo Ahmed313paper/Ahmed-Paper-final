@@ -172,12 +172,84 @@ test('sharePdfWithSystem uses navigator.share strictly as secondary share flow a
   assert.equal(unavailRes.status, 'unavailable');
 });
 
-test('sw.js intercepts POST /share-target, stores file in ahmed-paper-shared-incoming with X-File-Name, and redirects /?shared=1 (303)', async () => {
+function createMockIndexedDb() {
+  const databases = new Map();
+  return {
+    databases,
+    open(name) {
+      const req = {
+        result: null,
+        error: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      queueMicrotask(() => {
+        let stores = databases.get(name);
+        const isUpgrade = !stores;
+        if (!stores) {
+          stores = new Map();
+          databases.set(name, stores);
+        }
+        const db = {
+          objectStoreNames: {
+            contains: (s) => stores.has(s),
+          },
+          createObjectStore(s) {
+            if (!stores.has(s)) stores.set(s, new Map());
+            return {};
+          },
+          transaction(s) {
+            if (!stores.has(s)) stores.set(s, new Map());
+            const map = stores.get(s);
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  put(val) {
+                    map.set(val.id, val);
+                  },
+                  getAll() {
+                    const getReq = { result: null, onsuccess: null, onerror: null };
+                    queueMicrotask(() => {
+                      getReq.result = Array.from(map.values());
+                      getReq.onsuccess?.({ target: getReq });
+                    });
+                    return getReq;
+                  },
+                  clear() {
+                    map.clear();
+                  },
+                };
+              },
+            };
+            queueMicrotask(() => {
+              tx.oncomplete?.();
+            });
+            return tx;
+          },
+          close() {},
+        };
+        req.result = db;
+        if (isUpgrade && typeof req.onupgradeneeded === 'function') {
+          req.onupgradeneeded({ target: req });
+        }
+        req.onsuccess?.({ target: req });
+      });
+      return req;
+    },
+  };
+}
+
+test('sw.js intercepts POST /share-target, stores files in IndexedDB ahmed_paper_share_queue, and redirects /?shared=1 (303)', async () => {
   const vm = await import('node:vm');
   const swCode = fs.readFileSync(path.join(process.cwd(), 'public/sw.js'), 'utf8');
 
   const listeners = new Map();
   const buckets = new Map();
+  const mockIdb = createMockIndexedDb();
   const mockCaches = {
     async open(name) {
       if (!buckets.has(name)) buckets.set(name, new Map());
@@ -226,6 +298,7 @@ test('sw.js intercepts POST /share-target, stores file in ahmed-paper-shared-inc
     Promise,
     encodeURIComponent,
     decodeURIComponent,
+    indexedDB: mockIdb,
     caches: mockCaches,
     self: {
       location: { origin: 'https://ahmed-paper.vercel.app' },
@@ -252,8 +325,12 @@ test('sw.js intercepts POST /share-target, stores file in ahmed-paper-shared-inc
     getAll(field) {
       return field === 'files' ? [pdfFile] : [];
     },
-    values() {
-      return [pdfFile, 'Some title', telegramOctetFile][Symbol.iterator]();
+    entries() {
+      return [
+        ['files', pdfFile],
+        ['title', 'Some title'],
+        ['attachment', telegramOctetFile],
+      ][Symbol.iterator]();
     },
   };
 
@@ -276,17 +353,78 @@ test('sw.js intercepts POST /share-target, stores file in ahmed-paper-shared-inc
   assert.equal(redirectRes.status, 303);
   assert.equal(redirectRes.headers.get('Location'), '/?shared=1');
 
-  const incomingBucket = buckets.get('ahmed-paper-shared-incoming');
-  assert.ok(incomingBucket, 'must store uploaded files in ahmed-paper-shared-incoming cache');
-  assert.equal(incomingBucket.size, 2, 'must deduplicate getAll and store values() fallback files');
+  const idbStores = mockIdb.databases.get('ahmed_paper_share_queue');
+  assert.ok(idbStores, 'must create ahmed_paper_share_queue IndexedDB');
+  const idbRecords = idbStores.get('shared-files');
+  assert.ok(idbRecords && idbRecords.size === 2, 'must deduplicate getAll and entries() File items in IndexedDB');
+
+  const storedList = Array.from(idbRecords.values());
+  assert.equal(storedList[0].name, 'تقرير_تيليجرام.pdf');
+  assert.ok(storedList[0].arrayBuffer instanceof ArrayBuffer);
+  assert.equal(typeof storedList[0].timestamp, 'number');
 
   const { consumeSharedTargetFiles } = await import('./externalFileHandler.js');
-  const consumed = await consumeSharedTargetFiles(mockCaches, null);
+  const consumed = await consumeSharedTargetFiles(mockCaches, mockIdb);
   assert.equal(consumed.length, 2);
   assert.equal(consumed[0].name, 'تقرير_تيليجرام.pdf');
   assert.equal(consumed[1].name, '1000048291.pdf');
   assert.equal(consumed[1].type, 'application/pdf');
-  assert.equal(incomingBucket.size, 0, 'must delete consumed shared files immediately');
+  assert.equal(idbRecords.size, 0, 'must clear consumed IndexedDB shared files immediately');
+
+  // Verify Cache Storage fallback when IndexedDB is unavailable in SW
+  const fallbackSandbox = {
+    ...sandbox,
+    indexedDB: undefined,
+    self: {
+      location: { origin: 'https://ahmed-paper.vercel.app' },
+      addEventListener(type, fn) {
+        listeners.set(`fb:${type}`, fn);
+      },
+      skipWaiting() {},
+      clients: { claim: async () => {} },
+    },
+  };
+  vm.runInNewContext(swCode, fallbackSandbox);
+  let fbRespond = null;
+  listeners.get('fb:fetch')({
+    request: {
+      method: 'POST',
+      url: 'https://ahmed-paper.vercel.app/share-target/',
+      async formData() {
+        return mockFormData;
+      },
+    },
+    respondWith(p) {
+      fbRespond = p;
+    },
+  });
+  const fbRes = await fbRespond;
+  assert.equal(fbRes.status, 303);
+  assert.equal(fbRes.headers.get('Location'), '/?shared=1');
+  const consumedFallback = await consumeSharedTargetFiles(mockCaches, null);
+  assert.equal(consumedFallback.length, 2);
+});
+
+test('manifest.json and main.jsx satisfy Android Web Share Target requirements', () => {
+  const root = process.cwd();
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'public/manifest.json'), 'utf8'));
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.scope, '/');
+  assert.equal(manifest.share_target.action, '/share-target');
+  assert.equal(manifest.share_target.method, 'POST');
+  assert.equal(manifest.share_target.enctype, 'multipart/form-data');
+  assert.equal(manifest.share_target.params.title, 'title');
+  assert.equal(manifest.share_target.params.text, 'text');
+  assert.equal(manifest.share_target.params.url, 'url');
+  assert.deepEqual(manifest.share_target.params.files, [
+    {
+      name: 'files',
+      accept: ['application/pdf', '.pdf', 'image/*', '.pptx', '.docx', '*/*'],
+    },
+  ]);
+
+  const mainSrc = fs.readFileSync(path.join(root, 'src/main.jsx'), 'utf8');
+  assert.ok(mainSrc.includes("navigator.serviceWorker\n        .register('/sw.js', { scope: '/'") || mainSrc.includes("register('/sw.js', { scope: '/'"));
 });
 
 test('setupIncomingFileRouter runs checkIncomingSharedFiles on visibilitychange, cleans ?shared=1, and opens launchQueue files', async () => {

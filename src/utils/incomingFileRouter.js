@@ -228,6 +228,7 @@ export function setupIncomingFileRouter({
   onRouteFiles,
   win = typeof window !== 'undefined' ? window : null,
   cachesImpl = typeof caches !== 'undefined' ? caches : null,
+  idbImpl = typeof indexedDB !== 'undefined' ? indexedDB : null,
 } = {}) {
   if (!win || typeof onRouteFiles !== 'function') {
     return () => {};
@@ -278,7 +279,7 @@ export function setupIncomingFileRouter({
 
     checkInFlight = (async () => {
       try {
-        const shared = await consumeSharedTargetFiles(cachesImpl);
+        const shared = await consumeSharedTargetFiles(cachesImpl, idbImpl);
         if (!disposed && shared.length > 0) {
           await dispatchIncoming(shared, 'share-target');
         }

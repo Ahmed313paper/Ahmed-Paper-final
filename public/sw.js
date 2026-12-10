@@ -7,11 +7,11 @@ const PRESERVED_CACHE_RE = /tess|tesseract|ocr|traineddata/i;
 const CORE_SHELL = [
   './',
   './index.html',
-  './manifest.json?v=3.1',
+  './manifest.json?v=3.2',
   './ap-icon.png?v=3',
-  './icon-192.png?v=3',
-  './icon-512.png?v=3',
-  './icon-maskable-512.png?v=3',
+  './icon-192.png?v=3.2',
+  './icon-512.png?v=3.2',
+  './icon-maskable-512.png?v=3.2',
 ];
 
 async function cacheFreshRequest(cache, url) {
@@ -90,7 +90,7 @@ self.addEventListener('message', (event) => {
   }
 });
 
-const SHARE_IDB_NAME = 'ahmeds_paper_share_queue';
+const SHARE_IDB_NAME = 'ahmed_paper_share_queue';
 const SHARE_IDB_STORE = 'shared-files';
 const GITHUB_BYPASS_HOSTS = new Set([
   'github.com',
@@ -102,6 +102,10 @@ const GITHUB_BYPASS_HOSTS = new Set([
 function openShareQueueDb() {
   return new Promise((resolve, reject) => {
     try {
+      if (typeof indexedDB === 'undefined' || !indexedDB) {
+        reject(new Error('IndexedDB unavailable'));
+        return;
+      }
       const req = indexedDB.open(SHARE_IDB_NAME, 1);
       req.onupgradeneeded = (event) => {
         const db = event.target.result;
@@ -121,9 +125,31 @@ function isUploadedFileLike(value) {
   return Boolean(
     value &&
       typeof value === 'object' &&
-      (typeof File === 'function' ? value instanceof File : false || typeof value.arrayBuffer === 'function') &&
-      typeof value.arrayBuffer === 'function'
+      ((typeof File === 'function' && value instanceof File) ||
+        typeof value.arrayBuffer === 'function')
   );
+}
+
+async function storeShareRecordsInIdb(records) {
+  const db = await openShareQueueDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SHARE_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(SHARE_IDB_STORE);
+      for (const rec of records) {
+        store.put(rec);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('IDB transaction failed'));
+      tx.onabort = () => reject(tx.error || new Error('IDB transaction aborted'));
+    });
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // ignore close errors
+    }
+  }
 }
 
 async function handleShareTargetPost(request) {
@@ -143,25 +169,58 @@ async function handleShareTargetPost(request) {
         pushUniqueFile(file);
       }
     }
-    for (const value of formData.values()) {
-      pushUniqueFile(value);
+    if (typeof formData.entries === 'function') {
+      for (const [, value] of formData.entries()) {
+        if ((typeof File === 'function' && value instanceof File) || isUploadedFileLike(value)) {
+          pushUniqueFile(value);
+        }
+      }
+    } else if (typeof formData.values === 'function') {
+      for (const value of formData.values()) {
+        pushUniqueFile(value);
+      }
     }
 
     if (incomingFiles.length > 0) {
-      const shareCache = await caches.open(INCOMING_SHARE_CACHE);
       const now = Date.now();
+      const records = [];
+      // Read all ArrayBuffers BEFORE opening the IndexedDB transaction to avoid TransactionInactiveError
       for (let i = 0; i < incomingFiles.length; i += 1) {
         const file = incomingFiles[i];
         const buf = await file.arrayBuffer();
         if (!buf || buf.byteLength === 0) continue;
         const safeFileName = String(file.name || `shared_${i + 1}`).trim() || `shared_${i + 1}`;
         const contentType = file.type || 'application/octet-stream';
-        const cacheKey = `/__incoming_share__/${now}-${i}-${Math.random().toString(36).slice(2, 7)}`;
-        const headers = new Headers({
-          'Content-Type': contentType,
-          'X-File-Name': encodeURIComponent(safeFileName),
+        records.push({
+          id: `${now}-${i}-${Math.random().toString(36).slice(2, 7)}`,
+          name: safeFileName,
+          type: contentType,
+          arrayBuffer: buf,
+          timestamp: now + i,
         });
-        await shareCache.put(cacheKey, new Response(buf, { headers }));
+      }
+
+      if (records.length > 0) {
+        let storedInIdb = false;
+        try {
+          await storeShareRecordsInIdb(records);
+          storedInIdb = true;
+        } catch {
+          storedInIdb = false;
+        }
+
+        if (!storedInIdb && typeof caches !== 'undefined') {
+          const shareCache = await caches.open(INCOMING_SHARE_CACHE);
+          for (let i = 0; i < records.length; i += 1) {
+            const rec = records[i];
+            const cacheKey = `/__incoming_share__/${rec.id}`;
+            const headers = new Headers({
+              'Content-Type': rec.type,
+              'X-File-Name': encodeURIComponent(rec.name),
+            });
+            await shareCache.put(cacheKey, new Response(rec.arrayBuffer, { headers }));
+          }
+        }
       }
     }
   } catch {
@@ -205,11 +264,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Web Share Target POST handler (PDF, DOCX, PPTX, Images -> Cache Storage -> Instant Open)
+  // Web Share Target POST handler (PDF, DOCX, PPTX, Images -> IndexedDB ahmed_paper_share_queue -> Instant Open)
   if (
     event.request.method === 'POST' &&
     url.origin === self.location.origin &&
-    url.pathname.endsWith('/share-target')
+    url.pathname.includes('share-target')
   ) {
     event.respondWith(handleShareTargetPost(event.request));
     return;

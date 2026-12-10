@@ -120,9 +120,9 @@ if ('serviceWorker' in navigator) {
       window.location.reload();
     });
 
-    window.addEventListener('load', () => {
+    const registerServiceWorker = () => {
       navigator.serviceWorker
-        .register('./sw.js', { updateViaCache: 'none' })
+        .register('/sw.js', { scope: '/', updateViaCache: 'none' })
         .then((registration) => {
           const activateWaiting = (worker) => {
             if (!worker) return;
@@ -174,7 +174,9 @@ if ('serviceWorker' in navigator) {
         .catch(() => {
           verifyLiveDeployedBuild(null);
         });
-    });
+    };
+
+    registerServiceWorker();
   } else {
     navigator.serviceWorker
       .getRegistrations()

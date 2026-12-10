@@ -10,7 +10,8 @@
 export const EXTERNAL_OPENED_PATH = '/External/Opened';
 export const INCOMING_SHARE_CACHE = 'ahmed-paper-shared-incoming';
 export const SHARE_TARGET_CACHE = 'ahmeds-paper-share-target-v1';
-export const SHARE_IDB_NAME = 'ahmeds_paper_share_queue';
+export const SHARE_IDB_NAME = 'ahmed_paper_share_queue';
+export const LEGACY_SHARE_IDB_NAME = 'ahmeds_paper_share_queue';
 export const SHARE_IDB_STORE = 'shared-files';
 const SHARE_MANIFEST_KEY = '/__shared_pdf__/manifest.json';
 
@@ -119,15 +120,16 @@ export async function consumeIncomingShareCache(
 
 /**
  * Reads and clears any shared files (PDF, DOCX, PPTX, images) queued in IndexedDB
- * (`ahmeds_paper_share_queue` / `shared-files`).
+ * (`ahmed_paper_share_queue` / `shared-files`).
  */
 export async function consumeSharedFilesFromIdb(
-  idbImpl = typeof indexedDB !== 'undefined' ? indexedDB : null
+  idbImpl = typeof indexedDB !== 'undefined' ? indexedDB : null,
+  dbName = SHARE_IDB_NAME
 ) {
   if (!idbImpl) return [];
   try {
     const db = await new Promise((resolve, reject) => {
-      const req = idbImpl.open(SHARE_IDB_NAME, 1);
+      const req = idbImpl.open(dbName, 1);
       req.onupgradeneeded = (event) => {
         const d = event.target.result;
         if (!d.objectStoreNames.contains(SHARE_IDB_STORE)) {
@@ -170,8 +172,14 @@ export async function consumeSharedFilesFromIdb(
     }
 
     return records
-      .filter((r) => r && r.buffer && r.buffer.byteLength > 0)
-      .map((rec) => buildNormalizedIncomingFile(rec.buffer, rec.name, rec.type));
+      .slice()
+      .sort((a, b) => Number(a?.timestamp || 0) - Number(b?.timestamp || 0))
+      .map((rec) => {
+        const rawBuf = rec?.arrayBuffer || rec?.buffer;
+        if (!rawBuf || rawBuf.byteLength === 0) return null;
+        return buildNormalizedIncomingFile(rawBuf, rec.name, rec.type);
+      })
+      .filter(Boolean);
   } catch {
     return [];
   }
@@ -179,21 +187,26 @@ export async function consumeSharedFilesFromIdb(
 
 /**
  * Reads any files queued by `public/sw.js` during a Web Share Target POST (`POST /share-target`),
- * checking `ahmed-paper-shared-incoming` Cache Storage first, then IndexedDB and legacy Cache Storage,
+ * checking IndexedDB (`ahmed_paper_share_queue`) first, then legacy IDB / Cache Storage fallbacks,
  * immediately deleting consumed entries from the temporary queues.
  */
 export async function consumeSharedTargetFiles(
   cachesImpl = typeof caches !== 'undefined' ? caches : null,
   idbImpl = typeof indexedDB !== 'undefined' ? indexedDB : null
 ) {
+  const idbFiles = await consumeSharedFilesFromIdb(idbImpl, SHARE_IDB_NAME);
+  if (idbFiles.length > 0) {
+    return idbFiles;
+  }
+
+  const legacyIdbFiles = await consumeSharedFilesFromIdb(idbImpl, LEGACY_SHARE_IDB_NAME);
+  if (legacyIdbFiles.length > 0) {
+    return legacyIdbFiles;
+  }
+
   const incomingCacheFiles = await consumeIncomingShareCache(cachesImpl);
   if (incomingCacheFiles.length > 0) {
     return incomingCacheFiles;
-  }
-
-  const idbFiles = await consumeSharedFilesFromIdb(idbImpl);
-  if (idbFiles.length > 0) {
-    return idbFiles;
   }
 
   if (!cachesImpl) return [];
