@@ -8,6 +8,8 @@ import {
   Files,
   ImagePlus,
   FileSpreadsheet,
+  ExternalLink,
+  Eye,
 } from 'lucide-react';
 import { formatArabicPages, formatDisplayFilename, formatFileSize } from '../utils/format.js';
 import { usePipelineContinue, useSaveGeneratedDocument } from '../utils/pipelineContext.js';
@@ -162,7 +164,7 @@ export function OutputActionsBar({
   alreadySavedToDownloads = false,
 }) {
   const { lang, t } = useI18n();
-  const { saveGeneratedOutput } = useSaveGeneratedDocument();
+  const { saveGeneratedOutput, openGeneratedPdfNow, openSheetPreview } = useSaveGeneratedDocument();
   const isEn = lang === 'en';
 
   useEffect(() => {
@@ -219,6 +221,38 @@ export function OutputActionsBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full">
+        <button
+          type="button"
+          onClick={() =>
+            openGeneratedPdfNow?.({
+              bytes,
+              fileName,
+              pageCount: typeof pageCount === 'number' ? pageCount : 1,
+            })
+          }
+          data-testid="output-open-now-btn"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#E52521] text-white text-sm font-bold hover:bg-[#C81E1A] active:scale-[0.97] transition-all whitespace-nowrap"
+        >
+          <ExternalLink className="w-4 h-4 shrink-0" />
+          <span>{t('openNow')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            openSheetPreview?.({
+              bytes,
+              fileName,
+              pageCount: typeof pageCount === 'number' ? pageCount : 1,
+            })
+          }
+          data-testid="output-preview-pages-btn"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#141416] text-[#09090B] dark:text-[#FFFFFF] text-sm font-bold hover:border-[#E52521]/60 active:scale-[0.97] transition-all whitespace-nowrap"
+        >
+          <Eye className="w-4 h-4 text-[#E52521] shrink-0" />
+          <span>{t('previewPagesBtn')}</span>
+        </button>
+
         <button
           type="button"
           onClick={onDownload}

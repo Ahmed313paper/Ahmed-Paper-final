@@ -13,6 +13,8 @@ export function usePipelineContinue() {
  */
 export const GeneratedOutputContext = createContext({
   saveGeneratedOutput: async () => null,
+  openGeneratedPdfNow: async () => null,
+  openSheetPreview: () => {},
 });
 
 export function useSaveGeneratedDocument() {

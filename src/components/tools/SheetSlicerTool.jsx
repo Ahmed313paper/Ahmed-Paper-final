@@ -13,6 +13,8 @@ import {
   Printer,
   CheckCircle2,
   Maximize2,
+  ExternalLink,
+  Eye,
 } from 'lucide-react';
 import { UploadZone } from '../UploadZone.jsx';
 import { ProgressBar } from '../ProgressBar.jsx';
@@ -69,7 +71,7 @@ export function SheetSlicerTool({
   onLogActivity,
   settings,
 }) {
-  const { saveGeneratedOutput } = useSaveGeneratedDocument();
+  const { saveGeneratedOutput, openGeneratedPdfNow, openSheetPreview } = useSaveGeneratedDocument();
   const [series, setSeries] = useState('A');
   const [sourceSizeId, setSourceSizeId] = useState('A0');
   const [targetSizeId, setTargetSizeId] = useState('A4');
@@ -1178,7 +1180,40 @@ export function SheetSlicerTool({
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
+                  onClick={() =>
+                    openGeneratedPdfNow?.({
+                      bytes: output.bytes,
+                      fileName: output.name,
+                      pageCount: output.pageCount,
+                    })
+                  }
+                  data-testid="sheet-open-now-btn"
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#E52521] text-white text-sm font-bold hover:bg-[#C81E1A] active:scale-[0.97] transition-all whitespace-nowrap"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                  <span>فتح الآن</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    openSheetPreview?.({
+                      bytes: output.bytes,
+                      fileName: output.name,
+                      pageCount: output.pageCount,
+                    })
+                  }
+                  data-testid="sheet-preview-pages-btn"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#141416] text-[#09090B] dark:text-[#FFFFFF] text-sm font-bold hover:border-[#E52521]/60 active:scale-[0.97] transition-all whitespace-nowrap"
+                >
+                  <Eye className="w-4 h-4 text-[#E52521] shrink-0" />
+                  <span>معاينة الصفحات</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => downloadBytesDirect(output.bytes, output.name)}
+                  data-testid="sheet-download-btn"
                   className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#09090B] dark:bg-[#FFFFFF] text-white dark:text-[#09090B] text-sm font-bold hover:opacity-90 transition-opacity whitespace-nowrap"
                 >
                   <Download className="w-4 h-4 shrink-0" />

@@ -9,12 +9,14 @@ import { InstallPromptBanner } from './components/InstallPromptBanner.jsx';
 import { DownloadCenterModal } from './components/DownloadCenterModal.jsx';
 import { UpdateBanner } from './components/UpdateBanner.jsx';
 import { GlobalDropModal } from './components/GlobalDropModal.jsx';
+import { SheetPreviewModal } from './components/SheetPreviewModal.jsx';
 import { LaserPullToRefresh } from './components/LaserPullToRefresh.jsx';
 import { HomeHubView } from './components/views/HomeHubView.jsx';
 import { ActionsHubView } from './components/views/ActionsHubView.jsx';
 import { AccountSettingsView } from './components/views/AccountSettingsView.jsx';
 import ModuleErrorBoundary from './components/ModuleErrorBoundary.jsx';
 import { GeneratedOutputContext, PipelineContext } from './utils/pipelineContext.js';
+import { openPdfWithNativeSafeFlow } from './utils/pdfOpenFlow.js';
 import {
   inspectDocumentFormat,
   sanitizeFilename,
@@ -225,6 +227,7 @@ export default function App() {
   const [compareModeState, setCompareModeState] = useState({ open: false, initialDocA: null });
   const [quickActionOpen, setQuickActionOpen] = useState(false);
   const [downloadCenterOpen, setDownloadCenterOpen] = useState(false);
+  const [sheetPreviewState, setSheetPreviewState] = useState(null);
   const [isSecretGameOpen, setIsSecretGameOpen] = useState(false);
 
   const handleOpenSecretGame = useCallback(() => {
@@ -953,6 +956,26 @@ export default function App() {
     return map[toolId] || 'أدوات التطبيق';
   }, []);
 
+  const handleOpenSheetPreview = useCallback(({ bytes, fileName, pageCount } = {}) => {
+    if (!bytes) return;
+    setSheetPreviewState({
+      bytes,
+      fileName: fileName || 'document.pdf',
+      pageCount,
+    });
+  }, []);
+
+  const handleOpenGeneratedPdfNow = useCallback(
+    ({ bytes, fileName, pageCount } = {}) =>
+      openPdfWithNativeSafeFlow({
+        bytes,
+        fileName,
+        pageCount,
+        onOpenPreviewModal: handleOpenSheetPreview,
+      }),
+    [handleOpenSheetPreview]
+  );
+
   const handleSaveGeneratedOutput = useCallback(
     async ({
       name,
@@ -1019,8 +1042,16 @@ export default function App() {
               primary: true,
               testId: 'toast-open-generated-now',
               onClick: () => {
-                setActiveToolId(null);
-                openVaultRecordInReader(saved, safeBytes);
+                if (resolvedDocType === 'pdf') {
+                  handleOpenGeneratedPdfNow({
+                    bytes: safeBytes,
+                    fileName: safeName,
+                    pageCount: resolvedPageCount,
+                  });
+                } else {
+                  setActiveToolId(null);
+                  openVaultRecordInReader(saved, safeBytes);
+                }
               },
             },
             {
@@ -1038,6 +1069,7 @@ export default function App() {
     },
     [
       activeToolId,
+      handleOpenGeneratedPdfNow,
       i18nValue,
       notify,
       openVaultRecordInReader,
@@ -1047,8 +1079,12 @@ export default function App() {
   );
 
   const generatedOutputContextValue = useMemo(
-    () => ({ saveGeneratedOutput: handleSaveGeneratedOutput }),
-    [handleSaveGeneratedOutput]
+    () => ({
+      saveGeneratedOutput: handleSaveGeneratedOutput,
+      openGeneratedPdfNow: handleOpenGeneratedPdfNow,
+      openSheetPreview: handleOpenSheetPreview,
+    }),
+    [handleSaveGeneratedOutput, handleOpenGeneratedPdfNow, handleOpenSheetPreview]
   );
 
   // V3.0 Part 1: Custom Folders CRUD & Share File Action
@@ -1849,6 +1885,7 @@ export default function App() {
     droppedFile,
     downloadCenterOpen,
     quickActionOpen,
+    sheetPreviewOpen: Boolean(sheetPreviewState),
     compareModeOpen: compareModeState.open,
     activeReaderTabId,
     activeToolId,
@@ -1867,6 +1904,7 @@ export default function App() {
       compareModeState.open ||
       quickActionOpen ||
       downloadCenterOpen ||
+      sheetPreviewState ||
       droppedFile ||
       isSecretGameOpen
     ) {
@@ -1886,6 +1924,7 @@ export default function App() {
     compareModeState.open,
     quickActionOpen,
     downloadCenterOpen,
+    sheetPreviewState,
     droppedFile,
     isSecretGameOpen,
   ]);
@@ -1922,10 +1961,15 @@ export default function App() {
 
       // Priority 1: Top-level app modals/sheets & Dual-Pane Compare
       const hasOpenModal = Boolean(
-        s.droppedFile || s.downloadCenterOpen || s.quickActionOpen || s.compareModeOpen
+        s.droppedFile ||
+          s.sheetPreviewOpen ||
+          s.downloadCenterOpen ||
+          s.quickActionOpen ||
+          s.compareModeOpen
       );
       if (hasOpenModal) {
         if (s.droppedFile) setDroppedFile(null);
+        else if (s.sheetPreviewOpen) setSheetPreviewState(null);
         else if (s.downloadCenterOpen) setDownloadCenterOpen(false);
         else if (s.quickActionOpen) setQuickActionOpen(false);
         else if (s.compareModeOpen) setCompareModeState({ open: false, initialDocA: null });
@@ -2005,6 +2049,7 @@ export default function App() {
     (activeTab === 'home' || activeTab === 'account') &&
     !quickActionOpen &&
     !downloadCenterOpen &&
+    !sheetPreviewState &&
     !droppedFile;
 
   return (
@@ -2371,6 +2416,15 @@ export default function App() {
               handleImportPdfFiles([file], { openFirstInReader: false });
               handleQuickOpenPdfInTool(toolId, file);
             }}
+          />
+
+          {/* In-App Visual Sheet Preview Modal (Safe iOS Standalone PWA Fallback & Quick Inspect) */}
+          <SheetPreviewModal
+            isOpen={Boolean(sheetPreviewState)}
+            bytes={sheetPreviewState?.bytes}
+            fileName={sheetPreviewState?.fileName}
+            pageCount={sheetPreviewState?.pageCount}
+            onClose={() => setSheetPreviewState(null)}
           />
 
           <ToastContainer toasts={toasts} onDismiss={dismissToast} />
