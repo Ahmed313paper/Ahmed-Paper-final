@@ -15,8 +15,10 @@
 import JSZip from 'jszip';
 
 const EMU_PER_PT = 12700;
-const DEFAULT_SLIDE_W_EMU = 9144000; // 10 in (4:3) or 12192000 (16:9)
-const DEFAULT_SLIDE_H_EMU = 6858000;
+const EMU_PER_PX = 9525;
+const DEFAULT_SLIDE_W_EMU = 12192000; // 16:9 widescreen (1280 px)
+const DEFAULT_SLIDE_H_EMU = 6858000; // 16:9 widescreen (720 px)
+const ARABIC_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
 
 function decodeXmlEntities(str) {
   return String(str || '')
@@ -103,11 +105,13 @@ function parseTransformBox(xmlChunk, slideW, slideH) {
   const cy = Number(getAttr(extMatch[1], 'cy')) || 0;
   if (cx <= 0 || cy <= 0) return null;
 
+  const xPct = Math.max(0, Math.min(98, (x / slideW) * 100));
+  const yPct = Math.max(0, Math.min(98, (y / slideH) * 100));
   return {
-    xPct: Math.max(0, Math.min(98, (x / slideW) * 100)),
-    yPct: Math.max(0, Math.min(98, (y / slideH) * 100)),
-    wPct: Math.max(4, Math.min(100, (cx / slideW) * 100)),
-    hPct: Math.max(3, Math.min(100, (cy / slideH) * 100)),
+    xPct,
+    yPct,
+    wPct: Math.max(4, Math.min(100 - xPct, (cx / slideW) * 100)),
+    hPct: Math.max(3, Math.min(100 - yPct, (cy / slideH) * 100)),
   };
 }
 
@@ -123,6 +127,10 @@ function parseParagraphs(txBodyXml) {
     const algn = getAttr(pPrAttrs, 'algn');
     const rtlAttr = getAttr(pPrAttrs, 'rtl');
     const hasBullet = /<a:buChar\b|<a:buAutoNum\b/i.test(pXml) && !/<a:buNone\b/i.test(pXml);
+
+    const pPrDefRPrMatch = pXml.match(/<a:defRPr\b([^>]*)>/i);
+    const defaultSzRaw = pPrDefRPrMatch ? Number(getAttr(pPrDefRPrMatch[1], 'sz')) : 0;
+    const defaultFontSizePt = Number.isFinite(defaultSzRaw) && defaultSzRaw > 0 ? defaultSzRaw / 100 : null;
 
     const runs = [];
     const rRe = /<a:r\b[^>]*>([\s\S]*?)<\/a:r>|<a:br\b[^>]*\/?>/gi;
@@ -149,7 +157,8 @@ function parseParagraphs(txBodyXml) {
         text,
         bold,
         italic,
-        fontSizePt: Number.isFinite(szRaw) && szRaw > 0 ? szRaw / 100 : null,
+        fontSizePt:
+          Number.isFinite(szRaw) && szRaw > 0 ? szRaw / 100 : defaultFontSizePt,
         color,
       });
     }
@@ -157,19 +166,20 @@ function parseParagraphs(txBodyXml) {
     const plainText = runs.map((r) => r.text).join('');
     if (!plainText.trim()) continue;
 
-    const isArabic = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(plainText);
-    const isRtl = rtlAttr === '1' || rtlAttr === 'true' || (rtlAttr !== '0' && isArabic);
+    const isArabic = ARABIC_CHAR_RE.test(plainText);
+    const isRtl = rtlAttr === '1' || rtlAttr === 'true' || isArabic;
 
     let align = isRtl ? 'right' : 'left';
     if (algn === 'ctr') align = 'center';
     else if (algn === 'r') align = 'right';
-    else if (algn === 'l') align = 'left';
+    else if (algn === 'l') align = isArabic && rtlAttr !== '0' ? 'right' : 'left';
     else if (algn === 'just') align = 'justify';
 
     paragraphs.push({
       runs,
       plainText,
       isRtl,
+      isArabic,
       align,
       hasBullet,
     });
@@ -341,9 +351,9 @@ export async function openPptxDeck(bytes) {
   const presRelsXml = (await zip.file('ppt/_rels/presentation.xml.rels')?.async('string')) || '';
   const presRelsMap = parseRelsMap(presRelsXml, 'ppt');
 
-  // Slide size in EMUs (default 16:9 widescreen if missing)
-  let slideWEmu = 12192000;
-  let slideHEmu = 6858000;
+  // Slide size in EMUs (default strictly 16:9 widescreen 1280 x 720 px if missing)
+  let slideWEmu = DEFAULT_SLIDE_W_EMU;
+  let slideHEmu = DEFAULT_SLIDE_H_EMU;
   const sldSzMatch = presXml.match(/<p:sldSz\b([^>]*)\/?>/i);
   if (sldSzMatch) {
     const cx = Number(getAttr(sldSzMatch[1], 'cx'));
@@ -352,11 +362,10 @@ export async function openPptxDeck(bytes) {
       slideWEmu = cx;
       slideHEmu = cy;
     }
-  } else {
-    slideWEmu = DEFAULT_SLIDE_W_EMU;
-    slideHEmu = DEFAULT_SLIDE_H_EMU;
   }
 
+  const slideWidth = Math.max(320, Math.round(slideWEmu / EMU_PER_PX));
+  const slideHeight = Math.max(180, Math.round(slideHEmu / EMU_PER_PX));
   const widthPt = Math.max(240, Math.round(slideWEmu / EMU_PER_PT));
   const heightPt = Math.max(180, Math.round(slideHEmu / EMU_PER_PT));
   const aspectRatio = slideWEmu / Math.max(1, slideHEmu);
@@ -487,6 +496,8 @@ export async function openPptxDeck(bytes) {
 
   return {
     slideCount: slidePaths.length,
+    slideWidth,
+    slideHeight,
     widthPt,
     heightPt,
     aspectRatio,

@@ -24,34 +24,58 @@ const TONE_CLASS_MAP = {
   'oled-dark': 'reader-tone-smart-dark',
 };
 
+const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
+
+function isDarkHexColor(hex) {
+  if (typeof hex !== 'string') return false;
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b < 128;
+}
+
 function PptxSlideCard({
   deck,
   slideNumber,
   isVisible,
-  aspectRatio,
+  slideWidth = 1280,
+  slideHeight = 720,
+  presentationMode = false,
   paperToneClass,
   searchQuery,
 }) {
   const [slide, setSlide] = useState(null);
   const cardRef = useRef(null);
-  const [scale, setScale] = useState(1);
+  const [scale, setScale] = useState(0.3);
 
-  const nativeW = 960;
-  const nativeH = Math.round(960 / (aspectRatio || 16 / 9));
+  const safeSlideW = Math.max(320, Number(slideWidth) || 1280);
+  const safeSlideH = Math.max(180, Number(slideHeight) || 720);
 
   useEffect(() => {
-    if (!cardRef.current) return;
+    const el = cardRef.current;
+    if (!el) return undefined;
+
+    const updateFromWidth = (w) => {
+      if (w > 0) {
+        setScale(w / safeSlideW);
+      }
+    };
+
+    updateFromWidth(el.clientWidth || el.getBoundingClientRect().width);
+
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = entry.contentRect.width;
         if (w > 0) {
-          setScale(w / nativeW);
+          updateFromWidth(w);
         }
       }
     });
-    observer.observe(cardRef.current);
+    observer.observe(el);
     return () => observer.disconnect();
-  }, [nativeW]);
+  }, [safeSlideW]);
 
   useEffect(() => {
     if (!deck || !isVisible) return undefined;
@@ -100,21 +124,32 @@ function PptxSlideCard({
     <div
       ref={cardRef}
       data-slide-number={slideNumber}
+      data-slide-width={safeSlideW}
+      data-slide-height={safeSlideH}
       data-testid={`pptx-slide-${slideNumber}`}
       style={{
-        width: '100%',
-        height: `${nativeH * scale}px`,
+        width: presentationMode
+          ? `min(100%, calc((100dvh - 116px) * ${safeSlideW / safeSlideH}))`
+          : '100%',
+        aspectRatio: `${safeSlideW} / ${safeSlideH}`,
+        position: 'relative',
+        overflow: 'hidden',
       }}
-      className={`relative rounded-2xl overflow-hidden shadow-xl border border-black/10 dark:border-white/10 bg-white ${paperToneClass}`}
+      className={`rounded-2xl shadow-xl border border-black/10 dark:border-white/10 bg-white ${paperToneClass}`}
     >
       <div
+        dir="ltr"
+        data-testid={`pptx-stage-${slideNumber}`}
         style={{
-          width: `${nativeW}px`,
-          height: `${nativeH}px`,
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: `${safeSlideW}px`,
+          height: `${safeSlideH}px`,
           transform: `scale(${scale})`,
           transformOrigin: 'top left',
         }}
-        className="absolute top-0 left-0 overflow-hidden bg-white"
+        className="overflow-hidden bg-white"
       >
         {!isVisible || !slide ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-zinc-100 dark:bg-zinc-900 text-zinc-400">
@@ -183,42 +218,79 @@ function PptxSlideCard({
               }
 
               if (el.type === 'text') {
+                const darkSurface = isDarkHexColor(el.fillColor || slide.backgroundColor);
+                const fallbackTextColor = darkSurface ? '#FFFFFF' : el.isTitle ? '#111827' : '#18181B';
+                const defaultBasePx = el.isTitle
+                  ? el.placeholderType === 'subtitle'
+                    ? 20
+                    : 30
+                  : 18;
                 return (
                   <div
                     key={`txt-${idx}`}
+                    data-testid={`pptx-text-box-${slideNumber}-${idx}`}
                     style={{
-                      ...boxStyle,
+                      position: 'absolute',
+                      left: `${el.box.xPct}%`,
+                      top: `${el.box.yPct}%`,
+                      width: `${el.box.wPct}%`,
+                      minHeight: `${el.box.hPct}%`,
+                      overflow: 'visible',
+                      zIndex: idx,
                       backgroundColor: el.fillColor || 'transparent',
                     }}
-                    className="absolute overflow-hidden p-2 rounded-lg flex flex-col justify-start gap-1"
+                    className="px-2.5 py-1.5 rounded-lg flex flex-col justify-start gap-1"
                   >
-                    {el.paragraphs.map((para, pIdx) => (
-                      <p
-                        key={pIdx}
-                        dir={para.isRtl ? 'rtl' : 'ltr'}
-                        style={{ textAlign: para.align }}
-                        className={`m-0 leading-snug break-words ${
-                          el.isTitle
-                            ? 'text-2xl font-extrabold text-[#111827]'
-                            : 'text-base text-[#18181B]'
-                        }`}
-                      >
-                        {para.hasBullet && <span className="me-2">•</span>}
-                        {para.runs.map((run, rIdx) => (
-                          <span
-                            key={rIdx}
-                            style={{
-                              color: run.color || undefined,
-                              fontWeight: run.bold ? 800 : undefined,
-                              fontStyle: run.italic ? 'italic' : undefined,
-                              fontSize: run.fontSizePt ? `${Math.max(10, Math.round(run.fontSizePt))}pt` : undefined,
-                            }}
-                          >
-                            {renderHighlightedText(run.text)}
-                          </span>
-                        ))}
-                      </p>
-                    ))}
+                    {el.paragraphs.map((para, pIdx) => {
+                      const paraHasArabic =
+                        para.isArabic || ARABIC_CHAR_RE.test(para.plainText || '');
+                      return (
+                        <p
+                          key={pIdx}
+                          dir={para.isRtl || paraHasArabic ? 'rtl' : 'ltr'}
+                          style={{
+                            textAlign: para.align,
+                            unicodeBidi: 'plaintext',
+                            lineHeight: 1.25,
+                            letterSpacing: 'normal',
+                            wordBreak: 'break-word',
+                          }}
+                          className={`m-0 ${
+                            el.isTitle ? 'font-extrabold' : 'font-normal'
+                          }`}
+                        >
+                          {para.hasBullet && <span className="me-2">•</span>}
+                          {para.runs.map((run, rIdx) => {
+                            const runHasArabic = ARABIC_CHAR_RE.test(run.text || '');
+                            const rawPx = run.fontSizePt
+                              ? run.fontSizePt * (96 / 72)
+                              : defaultBasePx;
+                            const compensatedPx = Math.max(
+                              10,
+                              Math.round(rawPx * 0.9 * 10) / 10
+                            );
+                            return (
+                              <span
+                                key={rIdx}
+                                dir={runHasArabic ? 'rtl' : undefined}
+                                style={{
+                                  unicodeBidi: 'plaintext',
+                                  lineHeight: 1.25,
+                                  letterSpacing: 'normal',
+                                  wordBreak: 'break-word',
+                                  color: run.color || fallbackTextColor,
+                                  fontWeight: run.bold ? 800 : el.isTitle ? 700 : undefined,
+                                  fontStyle: run.italic ? 'italic' : undefined,
+                                  fontSize: `${compensatedPx}px`,
+                                }}
+                              >
+                                {renderHighlightedText(run.text)}
+                              </span>
+                            );
+                          })}
+                        </p>
+                      );
+                    })}
                   </div>
                 );
               }
@@ -229,7 +301,7 @@ function PptxSlideCard({
             {/* Subtle Slide Number Chip */}
             <span
               dir="ltr"
-              className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/55 text-white text-[10px] font-mono font-bold backdrop-blur-xs"
+              className="absolute bottom-2 right-3 px-2 py-0.5 rounded-md bg-black/55 text-white text-[10px] font-mono font-bold backdrop-blur-xs"
             >
               {slideNumber}
             </span>
@@ -552,7 +624,9 @@ export function PptxDocumentViewer({
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
-        className="relative flex-1 min-h-0 overflow-auto no-scrollbar overscroll-y-contain px-3 sm:px-6 py-4"
+        className={`relative flex-1 min-h-0 overflow-auto no-scrollbar overscroll-y-contain ${
+          presentationMode ? 'px-1 sm:px-3 py-1 sm:py-2' : 'px-3 sm:px-6 py-4'
+        }`}
       >
         {status === 'loading' && (
           <div className="flex flex-col items-center justify-center py-20 gap-3 text-white/70">
@@ -579,8 +653,8 @@ export function PptxDocumentViewer({
             }}
             className={
               presentationMode
-                ? 'h-full flex items-center justify-center max-w-5xl mx-auto'
-                : 'max-w-4xl mx-auto space-y-5 pb-12'
+                ? 'w-full h-full flex items-center justify-center'
+                : 'max-w-4xl mx-auto space-y-4 sm:space-y-5 pb-12'
             }
           >
             {presentationMode ? (
@@ -588,7 +662,9 @@ export function PptxDocumentViewer({
                 deck={deck}
                 slideNumber={currentSlide}
                 isVisible
-                aspectRatio={deck.aspectRatio}
+                slideWidth={deck.slideWidth}
+                slideHeight={deck.slideHeight}
+                presentationMode
                 paperToneClass={paperToneClass}
                 searchQuery={searchQuery}
               />
@@ -606,7 +682,8 @@ export function PptxDocumentViewer({
                     deck={deck}
                     slideNumber={slideNum}
                     isVisible={visibleSlides.has(slideNum)}
-                    aspectRatio={deck.aspectRatio}
+                    slideWidth={deck.slideWidth}
+                    slideHeight={deck.slideHeight}
                     paperToneClass={paperToneClass}
                     searchQuery={searchQuery}
                   />

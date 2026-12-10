@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import JSZip from 'jszip';
 
 import { inspectDocumentFormat } from './fileSecurityValidator.js';
@@ -230,6 +232,8 @@ test('openPptxDeck parses synthetic 2-slide PPTX with aspect ratio, Arabic RTL d
 
   const deck = await openPptxDeck(pptxBytes);
   assert.equal(deck.slideCount, 2);
+  assert.equal(deck.slideWidth, 1280);
+  assert.equal(deck.slideHeight, 720);
   assert.ok(Math.abs(deck.aspectRatio - 16 / 9) < 0.01);
 
   const slide1 = await deck.loadSlide(1);
@@ -242,6 +246,76 @@ test('openPptxDeck parses synthetic 2-slide PPTX with aspect ratio, Arabic RTL d
   assert.ok(allText[1].text.includes('Second Slide Summary'));
 
   deck.revokeAll();
+});
+
+test('openPptxDeck defaults missing sldSz strictly to 16:9 (1280x720) and clamps right-edge Arabic shapes cleanly', async () => {
+  const pptxBytes = await buildSyntheticZip({
+    'ppt/presentation.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <p:sldIdLst>
+          <p:sldId id="256" r:id="rId1"/>
+        </p:sldIdLst>
+      </p:presentation>`,
+    'ppt/_rels/presentation.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+      </Relationships>`,
+    'ppt/slides/slide1.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <p:cSld><p:spTree>
+          <p:sp>
+            <p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+            <p:spPr>
+              <a:xfrm>
+                <a:off x="6858000" y="457200"/>
+                <a:ext cx="6000000" cy="914400"/>
+              </a:xfrm>
+            </p:spPr>
+            <p:txBody>
+              <a:p><a:pPr algn="r" rtl="1"/><a:r><a:rPr b="1" sz="3600"/><a:t>النازية ومجزرة الدجيل</a:t></a:r></a:p>
+            </p:txBody>
+          </p:sp>
+          <p:sp>
+            <p:spPr>
+              <a:xfrm>
+                <a:off x="914400" y="1828800"/>
+                <a:ext cx="10363200" cy="3657600"/>
+              </a:xfrm>
+            </p:spPr>
+            <p:txBody>
+              <a:p><a:pPr algn="r"/><a:r><a:rPr sz="2000"/><a:t>النموذج النازي — ألمانيا بعد 1918</a:t></a:r></a:p>
+            </p:txBody>
+          </p:sp>
+        </p:spTree></p:cSld>
+      </p:sld>`,
+  });
+
+  const deck = await openPptxDeck(pptxBytes);
+  assert.equal(deck.slideWidth, 1280);
+  assert.equal(deck.slideHeight, 720);
+  assert.ok(Math.abs(deck.aspectRatio - 16 / 9) < 0.01);
+
+  const slide1 = await deck.loadSlide(1);
+  assert.equal(slide1.elements.length, 2);
+  const titleBox = slide1.elements[0].box;
+  assert.ok(titleBox.xPct + titleBox.wPct <= 100.001, 'right-edge box must not overflow 100%');
+  assert.equal(slide1.elements[0].paragraphs[0].isRtl, true);
+  assert.equal(slide1.elements[0].paragraphs[0].align, 'right');
+  assert.equal(slide1.elements[1].paragraphs[0].isRtl, true);
+  assert.equal(slide1.elements[1].paragraphs[0].align, 'right');
+
+  deck.revokeAll();
+
+  const viewerSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/reader/PptxDocumentViewer.jsx'),
+    'utf8'
+  );
+  assert.ok(viewerSrc.includes('dir="ltr"'));
+  assert.ok(viewerSrc.includes("transformOrigin: 'top left'"));
+  assert.ok(viewerSrc.includes('minHeight:'));
+  assert.ok(viewerSrc.includes("overflow: 'visible'"));
+  assert.ok(viewerSrc.includes("unicodeBidi: 'plaintext'"));
+  assert.ok(viewerSrc.includes('lineHeight: 1.25'));
 });
 
 test('detectIosEnvironment distinguishes iPhone Safari, Instagram in-app browser, and iPadOS desktop UA', () => {
