@@ -1,6 +1,7 @@
 const BUILD_ID = '__AP_BUILD_ID__';
 const CACHE_NAME = `ahmeds-paper-v3.1.0-${BUILD_ID}`;
 const SHARE_CACHE_NAME = 'ahmeds-paper-share-target-v1';
+const INCOMING_SHARE_CACHE = 'ahmed-paper-shared-incoming';
 const PRESERVED_CACHE_RE = /tess|tesseract|ocr|traineddata/i;
 
 const CORE_SHELL = [
@@ -72,6 +73,7 @@ self.addEventListener('activate', (event) => {
             (key) =>
               key !== CACHE_NAME &&
               key !== SHARE_CACHE_NAME &&
+              key !== INCOMING_SHARE_CACHE &&
               !PRESERVED_CACHE_RE.test(key)
           )
           .map((key) => caches.delete(key))
@@ -115,64 +117,51 @@ function openShareQueueDb() {
   });
 }
 
-function isSupportedShareFile(file) {
-  if (!file || typeof file !== 'object' || typeof file.arrayBuffer !== 'function') return false;
-  const name = String(file.name || '').toLowerCase();
-  const type = String(file.type || '').toLowerCase();
-  return (
-    type === 'application/pdf' ||
-    name.endsWith('.pdf') ||
-    type.includes('wordprocessingml') ||
-    name.endsWith('.docx') ||
-    type.includes('presentationml') ||
-    name.endsWith('.pptx') ||
-    type.startsWith('image/') ||
-    /\.(jpe?g|png|webp|heic|heif|bmp|gif)$/i.test(name)
+function isUploadedFileLike(value) {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      (typeof File === 'function' ? value instanceof File : false || typeof value.arrayBuffer === 'function') &&
+      typeof value.arrayBuffer === 'function'
   );
 }
 
 async function handleShareTargetPost(request) {
   try {
     const formData = await request.formData();
+    const seen = new Set();
     const incomingFiles = [];
-    for (const [, value] of formData.entries()) {
-      if (isSupportedShareFile(value)) {
-        incomingFiles.push(value);
+
+    const pushUniqueFile = (candidate) => {
+      if (!isUploadedFileLike(candidate) || seen.has(candidate)) return;
+      seen.add(candidate);
+      incomingFiles.push(candidate);
+    };
+
+    if (typeof formData.getAll === 'function') {
+      for (const file of formData.getAll('files')) {
+        pushUniqueFile(file);
       }
+    }
+    for (const value of formData.values()) {
+      pushUniqueFile(value);
     }
 
     if (incomingFiles.length > 0) {
-      const db = await openShareQueueDb();
-      const records = [];
+      const shareCache = await caches.open(INCOMING_SHARE_CACHE);
+      const now = Date.now();
       for (let i = 0; i < incomingFiles.length; i += 1) {
         const file = incomingFiles[i];
         const buf = await file.arrayBuffer();
-        if (buf.byteLength === 0) continue;
-        records.push({
-          id: `share-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
-          name: file.name || `shared_${i + 1}`,
-          type: file.type || 'application/octet-stream',
-          size: buf.byteLength,
-          buffer: buf,
-          createdAt: Date.now(),
+        if (!buf || buf.byteLength === 0) continue;
+        const safeFileName = String(file.name || `shared_${i + 1}`).trim() || `shared_${i + 1}`;
+        const contentType = file.type || 'application/octet-stream';
+        const cacheKey = `/__incoming_share__/${now}-${i}-${Math.random().toString(36).slice(2, 7)}`;
+        const headers = new Headers({
+          'Content-Type': contentType,
+          'X-File-Name': encodeURIComponent(safeFileName),
         });
-      }
-
-      if (records.length > 0) {
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction(SHARE_IDB_STORE, 'readwrite');
-          const store = tx.objectStore(SHARE_IDB_STORE);
-          for (const rec of records) {
-            store.put(rec);
-          }
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        });
-      }
-      try {
-        db.close();
-      } catch {
-        // Ignore close error
+        await shareCache.put(cacheKey, new Response(buf, { headers }));
       }
     }
   } catch {
@@ -216,11 +205,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Web Share Target POST handler (PDF, DOCX, PPTX, Images -> IndexedDB -> Instant Open)
+  // Web Share Target POST handler (PDF, DOCX, PPTX, Images -> Cache Storage -> Instant Open)
   if (
     event.request.method === 'POST' &&
     url.origin === self.location.origin &&
-    url.pathname === '/share-target'
+    url.pathname.endsWith('/share-target')
   ) {
     event.respondWith(handleShareTargetPost(event.request));
     return;

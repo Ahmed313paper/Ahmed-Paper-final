@@ -41,7 +41,7 @@
   ],
   "file_handlers": [
     {
-      "action": "/?source=file-handler",
+      "action": "/open-file",
       "accept": {
         "application/pdf": [".pdf"],
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
@@ -56,19 +56,10 @@
     "params": {
       "title": "title",
       "text": "text",
-      "url": "url",
       "files": [
         {
           "name": "files",
-          "accept": [
-            "application/pdf",
-            ".pdf",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            ".docx",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            ".pptx",
-            "image/*"
-          ]
+          "accept": ["application/pdf", ".pdf", "image/*", ".pptx", ".docx", "*/*"]
         }
       ]
     }

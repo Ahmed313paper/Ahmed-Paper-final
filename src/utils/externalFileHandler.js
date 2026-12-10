@@ -8,10 +8,51 @@
  */
 
 export const EXTERNAL_OPENED_PATH = '/External/Opened';
+export const INCOMING_SHARE_CACHE = 'ahmed-paper-shared-incoming';
 export const SHARE_TARGET_CACHE = 'ahmeds-paper-share-target-v1';
 export const SHARE_IDB_NAME = 'ahmeds_paper_share_queue';
 export const SHARE_IDB_STORE = 'shared-files';
 const SHARE_MANIFEST_KEY = '/__shared_pdf__/manifest.json';
+
+function hasPdfMagicHeader(bytes) {
+  if (!bytes || bytes.length < 5) return false;
+  const limit = Math.min(bytes.length - 4, 1024);
+  for (let i = 0; i <= limit; i += 1) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 4] === 0x2d
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildNormalizedIncomingFile(buf, rawName, rawMime) {
+  const byteArr = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const looksLikePdf = hasPdfMagicHeader(byteArr);
+  let filename = String(rawName || '').trim() || (looksLikePdf ? 'shared_document.pdf' : 'shared_file');
+  let mime = String(rawMime || '').trim() || 'application/octet-stream';
+
+  if (looksLikePdf && (mime === 'application/octet-stream' || !mime)) {
+    mime = 'application/pdf';
+  }
+  if (looksLikePdf && !/\.pdf$/i.test(filename)) {
+    filename = `${filename}.pdf`;
+  }
+
+  return typeof File === 'function'
+    ? new File([byteArr], filename, { type: mime })
+    : {
+        name: filename,
+        type: mime,
+        size: byteArr.byteLength,
+        arrayBuffer: async () => byteArr.slice().buffer,
+      };
+}
 
 export function isPdfFileLike(file) {
   if (!file) return false;
@@ -34,8 +75,51 @@ export function extractFilenameFromUri(uri, fallback = 'external_document.pdf') 
 }
 
 /**
+ * Reads and immediately clears all incoming shared files stored by `public/sw.js`
+ * inside the dedicated `ahmed-paper-shared-incoming` Cache Storage bucket.
+ */
+export async function consumeIncomingShareCache(
+  cachesImpl = typeof caches !== 'undefined' ? caches : null
+) {
+  if (!cachesImpl) return [];
+  try {
+    const shareCache = await cachesImpl.open(INCOMING_SHARE_CACHE);
+    if (!shareCache || typeof shareCache.keys !== 'function') return [];
+    const requests = await shareCache.keys();
+    if (!Array.isArray(requests) || requests.length === 0) return [];
+
+    const files = [];
+    for (const req of requests) {
+      try {
+        const res = await shareCache.match(req);
+        if (!res) continue;
+        const buf = await res.arrayBuffer();
+        const encodedName = res.headers?.get?.('X-File-Name') || '';
+        let decodedName = '';
+        if (encodedName) {
+          try {
+            decodedName = decodeURIComponent(encodedName);
+          } catch {
+            decodedName = encodedName;
+          }
+        }
+        const mime = res.headers?.get?.('Content-Type') || 'application/octet-stream';
+        if (buf && buf.byteLength > 0) {
+          files.push(buildNormalizedIncomingFile(buf, decodedName, mime));
+        }
+      } finally {
+        await shareCache.delete(req).catch(() => {});
+      }
+    }
+    return files;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Reads and clears any shared files (PDF, DOCX, PPTX, images) queued in IndexedDB
- * (`ahmeds_paper_share_queue` / `shared-files`) by `public/sw.js` during `POST /share-target`.
+ * (`ahmeds_paper_share_queue` / `shared-files`).
  */
 export async function consumeSharedFilesFromIdb(
   idbImpl = typeof indexedDB !== 'undefined' ? indexedDB : null
@@ -87,18 +171,7 @@ export async function consumeSharedFilesFromIdb(
 
     return records
       .filter((r) => r && r.buffer && r.buffer.byteLength > 0)
-      .map((rec) => {
-        const filename = rec.name || 'shared_file';
-        const mime = rec.type || 'application/octet-stream';
-        return typeof File === 'function'
-          ? new File([rec.buffer], filename, { type: mime })
-          : {
-              name: filename,
-              type: mime,
-              size: rec.buffer.byteLength,
-              arrayBuffer: async () => rec.buffer,
-            };
-      });
+      .map((rec) => buildNormalizedIncomingFile(rec.buffer, rec.name, rec.type));
   } catch {
     return [];
   }
@@ -106,12 +179,18 @@ export async function consumeSharedFilesFromIdb(
 
 /**
  * Reads any files queued by `public/sw.js` during a Web Share Target POST (`POST /share-target`),
- * checking IndexedDB first and falling back to legacy Cache Storage, then clears both queues.
+ * checking `ahmed-paper-shared-incoming` Cache Storage first, then IndexedDB and legacy Cache Storage,
+ * immediately deleting consumed entries from the temporary queues.
  */
 export async function consumeSharedTargetFiles(
   cachesImpl = typeof caches !== 'undefined' ? caches : null,
   idbImpl = typeof indexedDB !== 'undefined' ? indexedDB : null
 ) {
+  const incomingCacheFiles = await consumeIncomingShareCache(cachesImpl);
+  if (incomingCacheFiles.length > 0) {
+    return incomingCacheFiles;
+  }
+
   const idbFiles = await consumeSharedFilesFromIdb(idbImpl);
   if (idbFiles.length > 0) {
     return idbFiles;

@@ -261,9 +261,10 @@ export function PageManagerTool({
 
   useEffect(() => {
     return () => {
-      if (pdfJsDocRef.current) {
-        pdfJsDocRef.current.destroy().catch(() => {});
-        pdfJsDocRef.current = null;
+      const doc = pdfJsDocRef.current;
+      pdfJsDocRef.current = null;
+      if (doc && typeof doc.destroy === 'function') {
+        Promise.resolve(doc.destroy()).catch(() => {});
       }
     };
   }, []);
@@ -282,8 +283,11 @@ export function PageManagerTool({
     setCurrentViewPage(1);
 
     if (pdfJsDocRef.current) {
-      await pdfJsDocRef.current.destroy().catch(() => {});
+      const prevDoc = pdfJsDocRef.current;
       pdfJsDocRef.current = null;
+      if (typeof prevDoc.destroy === 'function') {
+        await Promise.resolve(prevDoc.destroy()).catch(() => {});
+      }
       setPdfJsDoc(null);
     }
 
@@ -336,8 +340,11 @@ export function PageManagerTool({
 
   const handleClear = async () => {
     if (pdfJsDocRef.current) {
-      await pdfJsDocRef.current.destroy().catch(() => {});
+      const prevDoc = pdfJsDocRef.current;
       pdfJsDocRef.current = null;
+      if (typeof prevDoc.destroy === 'function') {
+        await Promise.resolve(prevDoc.destroy()).catch(() => {});
+      }
       setPdfJsDoc(null);
     }
     setPdfData(null);

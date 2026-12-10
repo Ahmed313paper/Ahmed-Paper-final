@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   ExternalLink,
   Eye,
+  Share2,
 } from 'lucide-react';
 import { formatArabicPages, formatDisplayFilename, formatFileSize } from '../utils/format.js';
 import { usePipelineContinue, useSaveGeneratedDocument } from '../utils/pipelineContext.js';
@@ -164,7 +165,8 @@ export function OutputActionsBar({
   alreadySavedToDownloads = false,
 }) {
   const { lang, t } = useI18n();
-  const { saveGeneratedOutput, openGeneratedPdfNow, openSheetPreview } = useSaveGeneratedDocument();
+  const { saveGeneratedOutput, openGeneratedPdfNow, shareGeneratedFile, openSheetPreview } =
+    useSaveGeneratedDocument();
   const isEn = lang === 'en';
 
   useEffect(() => {
@@ -235,6 +237,21 @@ export function OutputActionsBar({
         >
           <ExternalLink className="w-4 h-4 shrink-0" />
           <span>{t('openNow')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            shareGeneratedFile?.({
+              bytes,
+              fileName,
+            })
+          }
+          data-testid="output-share-btn"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#141416] text-[#09090B] dark:text-[#FFFFFF] text-sm font-bold hover:border-[#E52521]/60 active:scale-[0.97] transition-all whitespace-nowrap"
+        >
+          <Share2 className="w-4 h-4 text-[#E52521] shrink-0" />
+          <span>{t('shareFileBtn')}</span>
         </button>
 
         <button

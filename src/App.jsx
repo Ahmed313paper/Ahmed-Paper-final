@@ -16,7 +16,7 @@ import { ActionsHubView } from './components/views/ActionsHubView.jsx';
 import { AccountSettingsView } from './components/views/AccountSettingsView.jsx';
 import ModuleErrorBoundary from './components/ModuleErrorBoundary.jsx';
 import { GeneratedOutputContext, PipelineContext } from './utils/pipelineContext.js';
-import { openPdfWithNativeSafeFlow } from './utils/pdfOpenFlow.js';
+import { sharePdfWithSystem } from './utils/pdfOpenFlow.js';
 import {
   inspectDocumentFormat,
   sanitizeFilename,
@@ -263,6 +263,8 @@ export default function App() {
   const lastHomeBackAtRef = useRef(0);
   const navStateRef = useRef({});
   const mainScrollRef = useRef(null);
+  const savedRecordByBytesRef = useRef(new WeakMap());
+  const saveGeneratedOutputRef = useRef(null);
   const scrollToTop = useCallback(() => {
     if (mainScrollRef.current) {
       mainScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
@@ -966,14 +968,65 @@ export default function App() {
   }, []);
 
   const handleOpenGeneratedPdfNow = useCallback(
-    ({ bytes, fileName, pageCount } = {}) =>
-      openPdfWithNativeSafeFlow({
-        bytes,
+    async ({ bytes, fileName, pageCount, docType, sourceTool } = {}) => {
+      if (!bytes) return null;
+      const safeBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      let saved =
+        savedRecordByBytesRef.current.get(bytes) ||
+        savedRecordByBytesRef.current.get(safeBytes);
+
+      if (!saved && typeof saveGeneratedOutputRef.current === 'function') {
+        saved = await saveGeneratedOutputRef.current({
+          name: fileName || 'document.pdf',
+          bytes: safeBytes,
+          pageCount,
+          docType,
+          sourceTool,
+          openImmediately: false,
+          silent: true,
+        });
+      }
+
+      setActiveToolId(null);
+      setSheetPreviewState(null);
+      setDownloadCenterOpen(false);
+      setQuickActionOpen(false);
+      setDroppedFile(null);
+      setCompareModeState({ open: false, initialDocA: null });
+
+      if (saved) {
+        await openVaultRecordInReader(saved, safeBytes);
+        return saved;
+      }
+
+      return openQuickOpenPdfBytes(
+        safeBytes,
+        fileName || 'document.pdf',
+        "/Ahmed's Paper/Downloads",
+        docType || inferDocTypeFromName(fileName)
+      );
+    },
+    [openVaultRecordInReader, openQuickOpenPdfBytes]
+  );
+
+  const handleShareGeneratedFile = useCallback(
+    async ({ bytes, fileName = 'document.pdf', docType } = {}) => {
+      if (!bytes) return null;
+      const safeBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const resolvedType = docType || inferDocTypeFromName(fileName);
+      const mime = getMimeForDocType(resolvedType, fileName);
+      const res = await sharePdfWithSystem({
+        bytes: safeBytes,
         fileName,
-        pageCount,
-        onOpenPreviewModal: handleOpenSheetPreview,
-      }),
-    [handleOpenSheetPreview]
+        mimeType: mime,
+      });
+      if (res.status === 'unavailable') {
+        triggerBrowserDownload(safeBytes, fileName, resolvedType);
+        notify(i18nValue.t('shareFallbackDownloadToast'), 'info');
+      }
+      return res;
+    },
+    [notify, i18nValue]
   );
 
   const handleSaveGeneratedOutput = useCallback(
@@ -1016,11 +1069,18 @@ export default function App() {
         sourceTool: resolvedSourceTool,
         folderId,
       });
+      if (saved) {
+        savedRecordByBytesRef.current.set(safeBytes, saved);
+        if (bytes !== safeBytes) {
+          savedRecordByBytesRef.current.set(bytes, saved);
+        }
+      }
       await refreshVaultList();
       playMivraChime();
 
       if (openImmediately) {
         setActiveToolId(null);
+        setSheetPreviewState(null);
         await openVaultRecordInReader(saved, safeBytes);
         if (!silent) {
           notify(i18nValue.t('savedToDownloadsToast'), 'success', {
@@ -1042,16 +1102,12 @@ export default function App() {
               primary: true,
               testId: 'toast-open-generated-now',
               onClick: () => {
-                if (resolvedDocType === 'pdf') {
-                  handleOpenGeneratedPdfNow({
-                    bytes: safeBytes,
-                    fileName: safeName,
-                    pageCount: resolvedPageCount,
-                  });
-                } else {
-                  setActiveToolId(null);
-                  openVaultRecordInReader(saved, safeBytes);
-                }
+                setActiveToolId(null);
+                setSheetPreviewState(null);
+                setDownloadCenterOpen(false);
+                setQuickActionOpen(false);
+                setCompareModeState({ open: false, initialDocA: null });
+                openVaultRecordInReader(saved, safeBytes);
               },
             },
             {
@@ -1069,7 +1125,6 @@ export default function App() {
     },
     [
       activeToolId,
-      handleOpenGeneratedPdfNow,
       i18nValue,
       notify,
       openVaultRecordInReader,
@@ -1078,13 +1133,21 @@ export default function App() {
     ]
   );
 
+  saveGeneratedOutputRef.current = handleSaveGeneratedOutput;
+
   const generatedOutputContextValue = useMemo(
     () => ({
       saveGeneratedOutput: handleSaveGeneratedOutput,
       openGeneratedPdfNow: handleOpenGeneratedPdfNow,
+      shareGeneratedFile: handleShareGeneratedFile,
       openSheetPreview: handleOpenSheetPreview,
     }),
-    [handleSaveGeneratedOutput, handleOpenGeneratedPdfNow, handleOpenSheetPreview]
+    [
+      handleSaveGeneratedOutput,
+      handleOpenGeneratedPdfNow,
+      handleShareGeneratedFile,
+      handleOpenSheetPreview,
+    ]
   );
 
   // V3.0 Part 1: Custom Folders CRUD & Share File Action
@@ -1182,7 +1245,8 @@ export default function App() {
       if (plan.action === 'quick-open-pdf' && plan.files.length > 0) {
         setIsImporting(true);
         try {
-          let firstId = null;
+          let firstSaved = null;
+          let firstBytes = null;
           let rejectedCount = 0;
           for (const file of plan.files) {
             const sigCheck = await validateFileSignature(file, 'pdf');
@@ -1192,19 +1256,36 @@ export default function App() {
             }
             const buf = await file.arrayBuffer();
             const bytes = new Uint8Array(buf);
-            const safeName = sanitizeFilename(file.name, 'document.pdf');
-            const id = openQuickOpenPdfBytes(
+            const rawSafe = sanitizeFilename(file.name, 'document.pdf');
+            const safeName = /\.pdf$/i.test(rawSafe) ? rawSafe : `${rawSafe}.pdf`;
+            const { pageCount, thumbnailDataUrl } = await extractPdfThumbnailAndCount(bytes);
+            const saved = await savePdfToVault({
+              name: safeName,
+              path: meta.pathLabel || '/External/Opened',
+              sourceType: 'external',
+              docType: 'pdf',
               bytes,
-              safeName,
-              meta.pathLabel || '/External/Opened'
-            );
-            if (!firstId) firstId = id;
+              pageCount,
+              thumbnailDataUrl,
+            });
+            if (!firstSaved) {
+              firstSaved = saved;
+              firstBytes = bytes;
+            }
           }
           if (rejectedCount > 0) {
             notify(i18nValue.t('securityInvalidPdfToast'), 'error');
           }
-          if (firstId) {
-            setActiveReaderTabId(firstId);
+          if (firstSaved) {
+            await refreshVaultList();
+            requestPersistentVaultStorage().catch(() => {});
+            setActiveToolId(null);
+            setSheetPreviewState(null);
+            setDownloadCenterOpen(false);
+            setQuickActionOpen(false);
+            setDroppedFile(null);
+            setCompareModeState({ open: false, initialDocA: null });
+            await openVaultRecordInReader(firstSaved, firstBytes);
             if (plan.mixed) {
               notify(i18nValue.t('routerMixedSkippedToast'), 'info');
             } else {
@@ -1260,20 +1341,33 @@ export default function App() {
           return;
         }
 
-        // Open modern DOCX and PPTX directly inside the unified Reader!
+        // Open modern DOCX and PPTX directly inside the unified Reader (saved to Library)!
         if (inspected.ok && (inspected.format === 'docx' || inspected.format === 'pptx')) {
           setIsImporting(true);
           try {
             const bytes = new Uint8Array(await firstOffice.arrayBuffer());
-            const safeName = sanitizeFilename(firstOffice.name, `document.${inspected.format}`);
-            const id = openQuickOpenPdfBytes(
+            const extRe = new RegExp(`\\.${inspected.format}$`, 'i');
+            const rawSafe = sanitizeFilename(firstOffice.name, `document.${inspected.format}`);
+            const safeName = extRe.test(rawSafe) ? rawSafe : `${rawSafe}.${inspected.format}`;
+            const saved = await savePdfToVault({
+              name: safeName,
+              path: meta.pathLabel || '/External/Opened',
+              sourceType: 'external',
+              docType: inspected.format,
               bytes,
-              safeName,
-              meta.pathLabel || '/External/Opened',
-              inspected.format
-            );
-            if (id) {
-              setActiveReaderTabId(id);
+              pageCount: 1,
+              thumbnailDataUrl: '',
+            });
+            if (saved) {
+              await refreshVaultList();
+              requestPersistentVaultStorage().catch(() => {});
+              setActiveToolId(null);
+              setSheetPreviewState(null);
+              setDownloadCenterOpen(false);
+              setQuickActionOpen(false);
+              setDroppedFile(null);
+              setCompareModeState({ open: false, initialDocA: null });
+              await openVaultRecordInReader(saved, bytes);
               notify(
                 plan.mixed
                   ? i18nValue.t('routerMixedSkippedToast')
@@ -1317,7 +1411,7 @@ export default function App() {
         notify(i18nValue.t('routerUnsupportedOnlyToast'), 'info');
       }
     },
-    [openQuickOpenPdfBytes, notify, i18nValue, lang]
+    [refreshVaultList, openVaultRecordInReader, notify, i18nValue, lang, scrollToTop]
   );
 
   const routeIncomingPlanRef = useRef(routeIncomingPlan);
@@ -2205,7 +2299,11 @@ export default function App() {
                         onConsumeIncoming={() => setIncomingFile(null)}
                         onSaveToVault={handleSaveBytesToVault}
                         onOpenBytesInReader={(bytes, name) =>
-                          openQuickOpenPdfBytes(bytes, name, "/Ahmed's Paper/Security")
+                          handleOpenGeneratedPdfNow({
+                            bytes,
+                            fileName: name,
+                            sourceTool: 'قفل وفك قفل',
+                          })
                         }
                         onNotify={notify}
                         onLogActivity={handleLogActivity}
@@ -2220,7 +2318,11 @@ export default function App() {
                         onConsumeIncoming={() => setIncomingFile(null)}
                         onSaveToVault={handleSaveBytesToVault}
                         onOpenBytesInReader={(bytes, name) =>
-                          openQuickOpenPdfBytes(bytes, name, "/Ahmed's Paper/Print Prep")
+                          handleOpenGeneratedPdfNow({
+                            bytes,
+                            fileName: name,
+                            sourceTool: 'تجهيز الطباعة والكتيب',
+                          })
                         }
                         onNotify={notify}
                         onLogActivity={handleLogActivity}

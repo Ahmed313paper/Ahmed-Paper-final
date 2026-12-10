@@ -103,3 +103,48 @@ export async function openPdfWithNativeSafeFlow(
 
   return { status: 'no-handler', fileName: safeName };
 }
+
+/**
+ * Secondary explicit "مشاركة" (Share) flow via native OS Share Sheet.
+ * Never called by primary "فتح الآن" (which opens directly inside FocusPdfReader).
+ */
+export async function sharePdfWithSystem(
+  { bytes, fileName = 'document.pdf', mimeType = 'application/pdf' },
+  nav = typeof navigator !== 'undefined' ? navigator : null
+) {
+  if (!bytes) return { status: 'empty' };
+  const safeName =
+    typeof fileName === 'string' && fileName.trim().length > 0
+      ? fileName.trim()
+      : 'document.pdf';
+  const resolvedMime = mimeType || 'application/pdf';
+  const shareFile =
+    resolvedMime === 'application/pdf'
+      ? buildPdfFileFromBytes(bytes, safeName).pdfFile
+      : new File(
+          [
+            typeof Blob !== 'undefined' && bytes instanceof Blob
+              ? bytes
+              : new Blob([bytes || new Uint8Array(0)], { type: resolvedMime }),
+          ],
+          safeName,
+          { type: resolvedMime }
+        );
+
+  if (
+    nav &&
+    typeof nav.share === 'function' &&
+    (typeof nav.canShare !== 'function' || canShareFileWithSystem(shareFile, nav))
+  ) {
+    try {
+      await nav.share({ files: [shareFile], title: safeName });
+      return { status: 'shared', fileName: safeName };
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        return { status: 'aborted', fileName: safeName };
+      }
+    }
+  }
+
+  return { status: 'unavailable', fileName: safeName };
+}
