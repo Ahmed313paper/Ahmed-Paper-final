@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 
 /**
- * Official MIVRA (ميرفا) Parent Brand SVG Component
+ * Official MIRVA (ميرفا) Parent Brand SVG Component
  * Faithfully recreates the diagonal white/crimson split leaf with curved central vein,
- * geometric diagonal pixel-bite + 4 floating crimson square pixels, geometric MIVRA wordmark
+ * geometric diagonal pixel-bite + 4 floating crimson square pixels, geometric MIRVA wordmark
  * with crimson inner A accent, and optional Arabic "ميرفا" subtitle.
  */
 export function MivraLogo({
@@ -155,13 +155,13 @@ export function MivraLogo({
     </svg>
   );
 
-  // Geometric Wide-Stance MIVRA Wordmark with Signature Crimson Inner A Bar
+  // Geometric Wide-Stance MIRVA Wordmark with Signature Crimson Inner A Bar
   const wordmarkSvg = (
     <svg
       viewBox="0 0 264 42"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      aria-label="MIVRA"
+      aria-label="MIRVA"
       className={`${wordmarkWidths[size] || wordmarkWidths.md} h-auto block`}
     >
       {/* M */}
@@ -171,14 +171,14 @@ export function MivraLogo({
       />
       {/* I */}
       <rect x="69" y="4" width="8.6" height="34" rx="1.2" fill="currentColor" />
-      {/* V */}
-      <path
-        d="M88 4 H97.6 L112.2 29.8 L126.8 4 H136.4 L117.4 36.2 C116.4 37.8 114.6 38.6 112.2 38.6 C109.8 38.6 108 37.8 107 36.2 L88 4 Z"
-        fill="currentColor"
-      />
       {/* R */}
       <path
-        d="M146 4 H176 C184.4 4 190 9 190 16.4 C190 22.8 185.6 27.2 179.4 28.2 L191.4 38 H179.6 L168.4 28.6 H154.6 V38 H146 V4 Z M154.6 11.4 V21.4 H175 C179 21.4 181.4 19.5 181.4 16.4 C181.4 13.3 179 11.4 175 11.4 H154.6 Z"
+        d="M90 4 H120 C128.4 4 134 9 134 16.4 C134 22.8 129.6 27.2 123.4 28.2 L135.4 38 H123.6 L112.4 28.6 H98.6 V38 H90 V4 Z M98.6 11.4 V21.4 H119 C123 21.4 125.4 19.5 125.4 16.4 C125.4 13.3 123 11.4 119 11.4 H98.6 Z"
+        fill="currentColor"
+      />
+      {/* V */}
+      <path
+        d="M144 4 H153.6 L168.2 29.8 L182.8 4 H192.4 L173.4 36.2 C172.4 37.8 170.6 38.6 168.2 38.6 C165.8 38.6 164 37.8 163 36.2 L144 4 Z"
         fill="currentColor"
       />
       {/* A (outer shell) */}

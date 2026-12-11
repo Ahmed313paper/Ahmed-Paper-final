@@ -705,10 +705,10 @@ export const TRANSLATIONS = {
     routerUnsupportedOnlyToast: 'صيغة الملف غير مدعومة حالياً. الصيغ المدعومة: PDF، صور، Word، Excel، PowerPoint، وTXT.',
     routerMixedSkippedToast: 'تم تحميل الملفات المدعومة وتجاهل الملفات غير المدعومة.',
 
-    // V3.0 Part 3A — MIVRA Brand Identity & About App
+    // V3.0 Part 3A — MIRVA Brand Identity & About App
     mivraFromLabel: 'from',
-    mivraDeveloperBadge: 'تطوير شركة ميرفا • Powered by MIVRA',
-    mivraBrandNote: 'تم تصميم وتطوير Ahmed\'s Paper بواسطة ميرفا (MIVRA) لتقديم تجربة مستندات محلية فائقة الخصوصية، سريعة الاستجابة، وخالية من الإعلانات أو الرفع السحابي.',
+    mivraDeveloperBadge: 'تطوير شركة ميرفا • Powered by MIRVA',
+    mivraBrandNote: 'تم تصميم وتطوير Ahmed\'s Paper بواسطة ميرفا (MIRVA) لتقديم تجربة مستندات محلية فائقة الخصوصية، سريعة الاستجابة، وخالية من الإعلانات أو الرفع السحابي.',
     aboutCurrentVersion: 'الإصدار الحالي',
 
     // V3.0 Part 3A — 4-Tier Bulletproof Auto-Save & Recovery
@@ -738,7 +738,7 @@ export const TRANSLATIONS = {
     fontsAutoReasonGlyph: 'فحص الأحرف',
     fontsAutoReasonFallback: 'تلقائي',
 
-    // V3.0 Part 3A — MIVRA Signature Chime & Sounds/Haptics
+    // V3.0 Part 3A — MIRVA Signature Chime & Sounds/Haptics
     settingsSoundsHapticsTitle: 'الأصوات والاهتزاز',
     settingsSoundsHapticsDesc: 'التحكم بنغمة إشعار ميرفا المميزة والاهتزاز اللمسي داخل التطبيق.',
     settingsChimeToggleTitle: 'نغمة إشعار ميرفا المميزة',
@@ -892,7 +892,7 @@ export const TRANSLATIONS = {
     settingsInAppSoundsDesc: 'نغمة خفيفة عند إتمام الحفظ أو الدمج أو التصدير أثناء فتح التطبيق فقط.',
     settingsSectionApp: 'التحديثات والتحميل وحول التطبيق',
     settingsAboutCardTitle: 'حول التطبيق',
-    settingsAboutMivraNote: 'من تطوير MIVRA (ميرفا) — استوديو مستندات محلي بالكامل بدون سحابة أو تتبع.',
+    settingsAboutMivraNote: 'من تطوير MIRVA (ميرفا) — استوديو مستندات محلي بالكامل بدون سحابة أو تتبع.',
     readerAutoCropLabel: 'قص الهوامش',
     readerAutoCropTitle: 'القص التلقائي للهوامش البيضاء',
     readerAutoCropOnToast: 'تم تفعيل القص التلقائي للهوامش البيضاء لهذا المستند.',
@@ -1648,10 +1648,10 @@ export const TRANSLATIONS = {
     routerUnsupportedOnlyToast: 'Unsupported file format. Supported: PDF, Images, Word, Excel, PowerPoint, and TXT.',
     routerMixedSkippedToast: 'Loaded supported files and skipped unsupported formats.',
 
-    // V3.0 Part 3A — MIVRA Brand Identity & About App
+    // V3.0 Part 3A — MIRVA Brand Identity & About App
     mivraFromLabel: 'from',
-    mivraDeveloperBadge: 'Developed by MIVRA • تطوير شركة ميرفا',
-    mivraBrandNote: "Ahmed's Paper is designed and built by MIVRA to deliver an ultra-private, responsive, zero-cloud document suite right on your device.",
+    mivraDeveloperBadge: 'Developed by MIRVA • تطوير شركة ميرفا',
+    mivraBrandNote: "Ahmed's Paper is designed and built by MIRVA to deliver an ultra-private, responsive, zero-cloud document suite right on your device.",
     aboutCurrentVersion: 'Current Version',
 
     // V3.0 Part 3A — 4-Tier Bulletproof Auto-Save & Recovery
@@ -1681,10 +1681,10 @@ export const TRANSLATIONS = {
     fontsAutoReasonGlyph: 'Glyph Scan',
     fontsAutoReasonFallback: 'Auto',
 
-    // V3.0 Part 3A — MIVRA Signature Chime & Sounds/Haptics
+    // V3.0 Part 3A — MIRVA Signature Chime & Sounds/Haptics
     settingsSoundsHapticsTitle: 'Sounds & Haptics',
-    settingsSoundsHapticsDesc: 'Control the MIVRA Signature Chime and tactile vibration feedback.',
-    settingsChimeToggleTitle: 'MIVRA Signature Chime',
+    settingsSoundsHapticsDesc: 'Control the MIRVA Signature Chime and tactile vibration feedback.',
+    settingsChimeToggleTitle: 'MIRVA Signature Chime',
     settingsChimeToggleDesc: 'Subtle offline tone played on PDF export, compression, OCR, and font imports.',
     settingsHapticsToggleTitle: 'Haptic Feedback',
     settingsHapticsToggleDesc: 'Gentle tactile tap pulse for navigation and studio controls.',
@@ -1835,7 +1835,7 @@ export const TRANSLATIONS = {
     settingsInAppSoundsDesc: 'Plays a subtle chime when Save, Merge, or Export finishes while the app is open.',
     settingsSectionApp: 'Updates, Downloads & About',
     settingsAboutCardTitle: 'About App',
-    settingsAboutMivraNote: 'Crafted by MIVRA — a 100% local document studio with zero cloud accounts or tracking.',
+    settingsAboutMivraNote: 'Crafted by MIRVA — a 100% local document studio with zero cloud accounts or tracking.',
     readerAutoCropLabel: 'Auto-Crop',
     readerAutoCropTitle: 'Auto-Crop White Margins',
     readerAutoCropOnToast: 'Auto-crop white margins enabled for this document.',

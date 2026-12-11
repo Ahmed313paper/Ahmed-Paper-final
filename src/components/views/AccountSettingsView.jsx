@@ -179,7 +179,7 @@ function ToggleSwitch({ checked, disabled = false, onChange, label, testId }) {
  *  1. Storage Manager (real IndexedDB calculation, largest files one-tap delete, Clear Temp Cache)
  *  2. Local Backup & Restore (.json export & merge-safe import)
  *  3. Reading Preferences & Comfort (default reading theme, scroll mode, Screen Wake Lock, in-app sounds)
- *  4. Updates, Downloads, Appearance/Language/Fonts & About (MIVRA / Ahmed's Paper v3.0)
+ *  4. Updates, Downloads, Appearance/Language/Fonts & About (MIRVA / Ahmed's Paper v3.0)
  */
 export function AccountSettingsView({
   settings,
@@ -459,7 +459,7 @@ export function AccountSettingsView({
         aria-label={t('settingsBackupImportBtn')}
       />
 
-      {/* Red MIVRA Top Header Banner Card */}
+      {/* Red MIRVA Top Header Banner Card */}
       <section
         data-testid="settings-mivra-banner"
         className="relative overflow-hidden rounded-2xl bg-gradient-to-l from-[#DC0000] to-[#E60026] ltr:bg-gradient-to-r p-4 sm:p-5 shadow-[0_10px_28px_rgba(220,0,0,0.22)] select-none"
@@ -483,8 +483,8 @@ export function AccountSettingsView({
             />
             <p className="text-xs font-bold text-white/90 tracking-tight">
               {isEn
-                ? `Version ${APP_VERSION} • MIVRA Ecosystem`
-                : `الإصدار ${APP_VERSION} • منظومة MIVRA`}
+                ? `Version ${APP_VERSION} • MIRVA Ecosystem`
+                : `الإصدار ${APP_VERSION} • منظومة MIRVA`}
             </p>
           </div>
         </div>
@@ -642,7 +642,7 @@ export function AccountSettingsView({
         </div>
       </section>
 
-      {/* Clean Compact About & MIVRA Footer */}
+      {/* Clean Compact About & MIRVA Footer */}
       <section
         data-testid="settings-about-mivra-card"
         className="rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] p-4 flex flex-col sm:flex-row items-center justify-between gap-4"

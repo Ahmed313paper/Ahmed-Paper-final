@@ -166,7 +166,7 @@ export function LaunchSplash() {
               className="launch-splash-a-bar"
             />
 
-            {/* Phase 3 (850ms - 1250ms): 5 staggered white MIVRA pixels in bottom-left */}
+            {/* Phase 3 (850ms - 1250ms): 5 staggered white MIRVA pixels in bottom-left */}
             <rect
               x="17"
               y="75"
@@ -221,7 +221,7 @@ export function LaunchSplash() {
             Ahmed&apos;s Paper
           </span>
           <span className="launch-splash-caption text-[11px] font-mono font-bold tracking-[0.18em] text-[#52525B] dark:text-white/60 uppercase">
-            V3.2 &bull; MIVRA
+            V3.2 &bull; MIRVA
           </span>
         </div>
       </div>

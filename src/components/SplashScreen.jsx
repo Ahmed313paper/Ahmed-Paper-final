@@ -21,7 +21,7 @@ function shouldShowSplash() {
 /**
  * V3.1 — Lightweight Pure SVG/CSS Animated Splash Screen (~1.1s total)
  * Pure OLED #000000 canvas, centered zero-border AP emblem scaling/fading in,
- * and subtle "from MIVRA" parent-brand footer with drifting crimson pixels.
+ * and subtle "from MIRVA" parent-brand footer with drifting crimson pixels.
  */
 export function SplashScreen() {
   const [visible, setVisible] = useState(() => shouldShowSplash());
@@ -70,7 +70,7 @@ export function SplashScreen() {
         </span>
       </div>
 
-      {/* Bottom Footer: "from" + MIVRA pure-SVG brand emblem with drifting crimson pixels */}
+      {/* Bottom Footer: "from" + MIRVA pure-SVG brand emblem with drifting crimson pixels */}
       <div
         data-testid="splash-mivra-footer"
         dir="ltr"
