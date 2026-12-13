@@ -24,39 +24,94 @@ import {
   ArrowUp,
   ChevronDown,
   Check,
+  ShieldCheck,
+  RefreshCw,
+  HardDrive,
 } from 'lucide-react';
 import { useI18n } from '../../utils/i18n.js';
 import { formatDisplayFilename, formatFileSize } from '../../utils/format.js';
 import { formatArabicRelativeTime } from '../../utils/storage.js';
-import { filterVaultFiles, inferDocTypeFromName } from '../../utils/fileVault.js';
+import { filterVaultFiles, inferDocTypeFromName, normalizeSearchString } from '../../utils/fileVault.js';
 import { playMivraChime } from '../../utils/soundService.js';
+import { vibrateSinglePulse } from '../../utils/ahmedPaperNative.ts';
 import { resetAncestorUiScrollTop, shouldOpenMenuUpward } from '../../utils/homeScrollUtils.js';
 
+function normalizeDocFormat(file) {
+  const raw = String(
+    file?.docType || file?.extension || inferDocTypeFromName(file?.name, 'pdf')
+  ).toLowerCase();
+  if (raw === 'doc' || raw === 'docx') return 'docx';
+  if (raw === 'ppt' || raw === 'pptx') return 'pptx';
+  return 'pdf';
+}
+
 function getDocTypeBadge(file) {
-  const docType = file.docType || inferDocTypeFromName(file.name, 'pdf');
+  const docType = normalizeDocFormat(file);
   const badgeCls =
     docType === 'docx'
       ? 'bg-[#2563EB]'
       : docType === 'pptx'
-        ? 'bg-[#D97706]'
-        : 'bg-[#E52521]';
+        ? 'bg-[#EA580C]'
+        : 'bg-[#DC2626]';
   return { docType, badgeCls };
 }
 
 function stripDocExtension(name = '') {
   const raw = String(name || '').trim();
-  const stripped = raw.replace(/\.(pdf|docx|pptx)$/i, '').trim();
+  const stripped = raw.replace(/\.(pdf|docx?|pptx?)$/i, '').trim();
   return stripped || raw;
+}
+
+function resolveOriginLabel(file, folderNameById, lang) {
+  if (file?.folderId && folderNameById?.get?.(file.folderId)) {
+    return folderNameById.get(file.folderId);
+  }
+  if (file?.relativeFolder) return file.relativeFolder;
+  if (file?.folderName) return file.folderName;
+  if (file?.sourceTool) return file.sourceTool;
+  if (file?.isGenerated) return 'Download/MIRVA/AhmedsPaper';
+  if (file?.path) {
+    const clean = String(file.path).replace(/^\/+/, '');
+    if (clean) return clean;
+  }
+  return lang === 'en' ? 'Recent Documents' : 'المستندات الأخيرة';
+}
+
+function FormatCountPills({ pdfCount = 0, docxCount = 0, pptxCount = 0 }) {
+  return (
+    <div dir="ltr" className="flex flex-wrap items-center gap-1.5 mt-2">
+      {pdfCount > 0 && (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#DC2626]/12 text-[#DC2626] dark:bg-[#DC2626]/20 dark:text-[#F87171] text-[10px] font-black tabular-nums">
+          <span>PDF</span>
+          <span>{pdfCount}</span>
+        </span>
+      )}
+      {docxCount > 0 && (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#2563EB]/12 text-[#2563EB] dark:bg-[#2563EB]/20 dark:text-[#60A5FA] text-[10px] font-black tabular-nums">
+          <span>DOCX</span>
+          <span>{docxCount}</span>
+        </span>
+      )}
+      {pptxCount > 0 && (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#EA580C]/12 text-[#EA580C] dark:bg-[#EA580C]/20 dark:text-[#FB923C] text-[10px] font-black tabular-nums">
+          <span>PPTX</span>
+          <span>{pptxCount}</span>
+        </span>
+      )}
+    </div>
+  );
 }
 
 const FileRowCard = React.memo(function FileRowCard({
   file,
   folderName = null,
+  isFavorite = false,
   onOpenInReader,
   onToggleFavorite,
   onRenameRequest,
   onMoveToFolderRequest,
   onDownloadFile,
+  onShareFile,
   onDeleteFile,
   onProcessInTool,
 }) {
@@ -65,6 +120,9 @@ const FileRowCard = React.memo(function FileRowCard({
   const [menuOpenUpward, setMenuOpenUpward] = useState(false);
   const [popping, setPopping] = useState(false);
   const menuRef = useRef(null);
+
+  const isDeviceOnly = file.sourceType === 'device' || file.sourceType === 'mirva-download';
+  const starred = Boolean(isFavorite || file.favorite);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -88,18 +146,22 @@ const FileRowCard = React.memo(function FileRowCard({
     e.stopPropagation();
     setPopping(true);
     window.setTimeout(() => setPopping(false), 240);
-    onToggleFavorite?.(file.id);
+    vibrateSinglePulse().catch(() => {});
+    onToggleFavorite?.(file);
   };
 
   const relDate = formatArabicRelativeTime(
-    new Date(file.lastOpened || file.createdAt || Date.now()).toISOString(),
+    new Date(file.lastOpened || file.lastModified || file.createdAt || Date.now()).toISOString(),
     lang
   );
 
   const { docType, badgeCls } = getDocTypeBadge(file);
+  const hasPageMeta = Number(file.pageCount) > 0;
   const totalPages = Math.max(1, Number(file.pageCount) || 1);
-  const readPage = Math.max(0, Math.min(totalPages, Number(file.lastReadPage) || 1));
-  const progressPercent = Math.max(0, Math.min(100, Math.round((readPage / totalPages) * 100)));
+  const readPage = Math.max(1, Math.min(totalPages, Number(file.lastReadPage) || 1));
+  const progressPercent = hasPageMeta
+    ? Math.max(0, Math.min(100, Math.round((readPage / totalPages) * 100)))
+    : 0;
   const progressLabel =
     lang === 'en' ? `p. ${readPage} / ${totalPages}` : `ص ${readPage} / ${totalPages}`;
 
@@ -110,17 +172,15 @@ const FileRowCard = React.memo(function FileRowCard({
         contentVisibility: menuOpen ? 'visible' : 'auto',
         containIntrinsicSize: 'auto 88px',
       }}
-      className="ui-chrome group relative flex flex-col gap-2.5 min-w-0 max-w-full rounded-2xl border border-[#E5E7EB]/90 dark:border-white/[0.07] bg-white dark:bg-[#0D0D0F] hover:border-[#E60026]/40 dark:hover:border-white/[0.15] p-3 select-none transition-colors"
+      className="ui-chrome group relative flex flex-col gap-2.5 min-w-0 max-w-full rounded-2xl border border-[#E5E7EB]/90 dark:border-white/[0.07] bg-white dark:bg-[#0D0D0F] hover:border-[#DC2626]/40 dark:hover:border-white/[0.15] p-3 select-none transition-colors"
     >
       <div className="flex items-center gap-3 min-w-0">
-        {/* Main clickable area -> opens immediately in Focus PDF Reader */}
         <button
           type="button"
           onClick={() => onOpenInReader?.(file)}
           data-testid={`open-file-${file.id}`}
-          className="flex-1 min-w-0 flex items-center gap-3 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E60026] rounded-xl"
+          className="flex-1 min-w-0 flex items-center gap-3 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626] rounded-xl"
         >
-          {/* Crisp mini thumbnail with file-type badge */}
           <div className="w-11 h-14 rounded-xl border border-[#E5E7EB] dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-[#141416] overflow-hidden flex items-center justify-center shrink-0 relative">
             {file.thumbnailDataUrl ? (
               <img
@@ -130,7 +190,15 @@ const FileRowCard = React.memo(function FileRowCard({
                 loading="lazy"
               />
             ) : (
-              <FileText className="w-5 h-5 text-[#E60026]" />
+              <FileText
+                className={`w-5 h-5 ${
+                  docType === 'docx'
+                    ? 'text-[#2563EB]'
+                    : docType === 'pptx'
+                      ? 'text-[#EA580C]'
+                      : 'text-[#DC2626]'
+                }`}
+              />
             )}
             <span
               dir="ltr"
@@ -140,7 +208,6 @@ const FileRowCard = React.memo(function FileRowCard({
             </span>
           </div>
 
-          {/* File title, calm metadata (NO extension, NO middle truncation, NO fake file path) */}
           <div className="min-w-0 flex-1 overflow-hidden">
             <p
               dir="auto"
@@ -157,21 +224,25 @@ const FileRowCard = React.memo(function FileRowCard({
               {stripDocExtension(file.name)}
             </p>
             <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#52525B] dark:text-[#A1A1AA] tabular-nums">
-              <span
-                data-testid={`file-progress-${file.id}`}
-                className="font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0"
-              >
-                {progressLabel}
-              </span>
-              <span aria-hidden="true">·</span>
+              {hasPageMeta && (
+                <>
+                  <span
+                    data-testid={`file-progress-${file.id}`}
+                    className="font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0"
+                  >
+                    {progressLabel}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
               <span className="shrink-0">{formatFileSize(file.size)}</span>
               <span aria-hidden="true">·</span>
               <span className="shrink-0">{relDate}</span>
               {folderName && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1 text-[#09090B] dark:text-[#E4E4E7] font-semibold truncate max-w-[110px]">
-                    <Folder className="w-3 h-3 text-[#E60026] shrink-0" />
+                  <span className="inline-flex items-center gap-1 text-[#09090B] dark:text-[#E4E4E7] font-semibold truncate max-w-[130px]">
+                    <Folder className="w-3 h-3 text-[#DC2626] shrink-0" />
                     <span className="truncate">{folderName}</span>
                   </span>
                 </>
@@ -185,16 +256,16 @@ const FileRowCard = React.memo(function FileRowCard({
           type="button"
           onClick={handleStar}
           data-testid={`fav-file-${file.id}`}
-          aria-label={file.favorite ? t('homeFavRemove') : t('homeFavAdd')}
-          aria-pressed={Boolean(file.favorite)}
+          aria-label={starred ? t('homeFavRemove') : t('homeFavAdd')}
+          aria-pressed={starred}
           className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition-colors ${
-            file.favorite
+            starred
               ? 'text-amber-500 bg-amber-500/10'
               : 'text-[#71717A] hover:text-amber-500 hover:bg-black/5 dark:hover:bg-white/5'
           }`}
         >
           <Star
-            className={`w-4 h-4 ${file.favorite ? 'fill-amber-500' : ''} ${
+            className={`w-4 h-4 ${starred ? 'fill-amber-500' : ''} ${
               popping ? 'animate-star-pop' : ''
             }`}
           />
@@ -245,11 +316,24 @@ const FileRowCard = React.memo(function FileRowCard({
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
               >
-                <BookOpen className="w-4 h-4 text-[#E52521]" />
+                <BookOpen className="w-4 h-4 text-[#DC2626]" />
                 <span>{t('homeFileMenuOpen')}</span>
               </button>
 
-              {file.sourceType !== 'linked' && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onShareFile?.(file);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+              >
+                <Share2 className="w-4 h-4 text-[#DC2626]" />
+                <span>{t('homeDownloadsShareBtn')}</span>
+              </button>
+
+              {!isDeviceOnly && file.sourceType !== 'linked' && (
                 <button
                   type="button"
                   role="menuitem"
@@ -260,25 +344,27 @@ const FileRowCard = React.memo(function FileRowCard({
                   }}
                   className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
                 >
-                  <FolderInput className="w-4 h-4 text-[#E52521]" />
+                  <FolderInput className="w-4 h-4 text-[#DC2626]" />
                   <span>{t('homeFolderMoveMenuItem')}</span>
                 </button>
               )}
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onProcessInTool?.(file);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-              >
-                <Wrench className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
-                <span>{t('homeFileMenuTool')}</span>
-              </button>
+              {!isDeviceOnly && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onProcessInTool?.(file);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                >
+                  <Wrench className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
+                  <span>{t('homeFileMenuTool')}</span>
+                </button>
+              )}
 
-              {file.sourceType !== 'linked' && (
+              {file.sourceType !== 'linked' && file.sourceType !== 'device' && (
                 <button
                   type="button"
                   role="menuitem"
@@ -294,101 +380,138 @@ const FileRowCard = React.memo(function FileRowCard({
                 </button>
               )}
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onDownloadFile?.(file);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-              >
-                <Download className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
-                <span>{t('homeFileMenuDownload')}</span>
-              </button>
+              {!isDeviceOnly && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onDownloadFile?.(file);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                >
+                  <Download className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
+                  <span>{t('homeFileMenuDownload')}</span>
+                </button>
+              )}
 
-              <div className="my-1 border-t border-[#E5E7EB] dark:border-[#222226]" />
-
-              <button
-                type="button"
-                role="menuitem"
-                data-testid={`file-delete-btn-${file.id}`}
-                onClick={() => {
-                  setMenuOpen(false);
-                  onDeleteFile?.(file);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#E52521] hover:bg-[#E52521]/10 transition-colors"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>{t('homeFileMenuDelete')}</span>
-              </button>
+              {file.sourceType !== 'device' && (
+                <>
+                  <div className="my-1 border-t border-[#E5E7EB] dark:border-[#222226]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid={`file-delete-btn-${file.id}`}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onDeleteFile?.(file);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#DC2626] hover:bg-[#DC2626]/10 transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{t('homeFileMenuDelete')}</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
       </div>
 
-      {/* Rounded 3px inner reading progress bar aligned inside card padding */}
-      <div
-        aria-hidden="true"
-        className="w-full h-[3px] rounded-full bg-black/[0.08] dark:bg-white/[0.08] overflow-hidden flex justify-start"
-      >
+      {hasPageMeta && (
         <div
-          data-testid={`file-progress-bar-${file.id}`}
-          className="h-full transition-all duration-300"
-          style={{
-            width: `${progressPercent}%`,
-            backgroundColor: '#E60026',
-            borderRadius: '9999px',
-          }}
-        />
-      </div>
+          aria-hidden="true"
+          className="w-full h-[3px] rounded-full bg-black/[0.08] dark:bg-white/[0.08] overflow-hidden flex justify-start"
+        >
+          <div
+            data-testid={`file-progress-bar-${file.id}`}
+            className="h-full transition-all duration-300"
+            style={{
+              width: `${progressPercent}%`,
+              backgroundColor: '#DC2626',
+              borderRadius: '9999px',
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 });
 
 function DownloadOutputCard({
   file,
+  isFavorite = false,
   onOpenInReader,
   onDownloadFile,
   onShareFile,
+  onToggleFavorite,
+  onRenameRequest,
+  onMoveToFolderRequest,
   onDeleteFile,
 }) {
-  const { lang, t } = useI18n();
+  const { lang, isRtl, t } = useI18n();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef(null);
   const { docType, badgeCls } = getDocTypeBadge(file);
   const relDate = formatArabicRelativeTime(
-    new Date(file.createdAt || file.lastOpened || Date.now()).toISOString(),
+    new Date(file.createdAt || file.lastModified || file.lastOpened || Date.now()).toISOString(),
     lang
   );
   const sourceBadge = file.sourceTool
     ? `${t('homeDownloadsFromToolPrefix')} ${file.sourceTool}`
-    : null;
+    : file.nativePath
+      ? t('homeDownloadsNativePathHint')
+      : null;
+  const starred = Boolean(isFavorite || file.favorite);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onOutside = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [menuOpen]);
 
   return (
     <div
       data-testid={`download-output-card-${file.id}`}
-      className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] p-3.5 space-y-3 hover:border-[#E52521]/50 transition-colors"
+      className="ui-chrome relative rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] p-3.5 space-y-3 hover:border-[#DC2626]/50 transition-colors"
     >
       <div className="flex items-start gap-3 min-w-0">
-        <div className="w-10 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] flex items-center justify-center shrink-0 relative">
-          <FileText className="w-4 h-4 text-[#E52521]" />
+        <button
+          type="button"
+          onClick={() => onOpenInReader?.(file)}
+          className="w-10 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] flex items-center justify-center shrink-0 relative"
+        >
+          <FileText className="w-4 h-4 text-[#DC2626]" />
           <span
             dir="ltr"
             className={`absolute bottom-0.5 right-0.5 px-1 rounded ${badgeCls} text-[8px] font-black text-white leading-tight uppercase`}
           >
             {docType}
           </span>
-        </div>
+        </button>
 
         <div className="min-w-0 flex-1">
-          <p
+          <button
+            type="button"
+            onClick={() => onOpenInReader?.(file)}
             title={file.name}
-            className="text-sm font-bold text-[#09090B] dark:text-[#FFFFFF] truncate"
+            className="text-start text-sm font-bold text-[#09090B] dark:text-[#FFFFFF] truncate block w-full"
           >
             <bdi>{formatDisplayFilename(file.name, 34)}</bdi>
-          </p>
+          </button>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#52525B] dark:text-[#A1A1AA] tabular-nums">
             {sourceBadge && (
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E52521]/10 text-[#E52521] font-bold text-[10px]">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#DC2626]/10 text-[#DC2626] font-bold text-[10px]">
                 {sourceBadge}
               </span>
             )}
@@ -398,23 +521,112 @@ function DownloadOutputCard({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onDeleteFile?.(file)}
-          aria-label={t('homeFileMenuDelete')}
-          className="w-8 h-8 rounded-lg text-[#71717A] hover:text-[#E52521] hover:bg-[#E52521]/10 inline-flex items-center justify-center shrink-0 transition-colors"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              vibrateSinglePulse().catch(() => {});
+              onToggleFavorite?.(file);
+            }}
+            aria-label={starred ? t('homeFavRemove') : t('homeFavAdd')}
+            aria-pressed={starred}
+            className={`w-8 h-8 rounded-lg inline-flex items-center justify-center transition-colors ${
+              starred
+                ? 'text-amber-500 bg-amber-500/10'
+                : 'text-[#71717A] hover:text-amber-500 hover:bg-black/5 dark:hover:bg-white/5'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${starred ? 'fill-amber-500' : ''}`} />
+          </button>
+
+          <div ref={menuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-label={t('readerActionsTitle')}
+              aria-expanded={menuOpen}
+              className="w-8 h-8 rounded-lg text-[#71717A] hover:text-[#09090B] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 inline-flex items-center justify-center transition-colors"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                className={`animate-tab-fade absolute top-[calc(100%+4px)] ${
+                  isRtl ? 'left-0' : 'right-0'
+                } w-48 rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#141416] shadow-2xl p-1.5 z-40`}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onRenameRequest?.(file);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
+                  <span>{t('homeFileMenuRename')}</span>
+                </button>
+
+                {file.sourceType !== 'mirva-download' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onMoveToFolderRequest?.(file);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5"
+                  >
+                    <FolderInput className="w-3.5 h-3.5 text-[#DC2626]" />
+                    <span>{t('homeFolderMoveMenuItem')}</span>
+                  </button>
+                )}
+
+                {file.sourceType !== 'mirva-download' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onDownloadFile?.(file);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
+                    <span>{t('homeDownloadsSaveDeviceBtn')}</span>
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-[#E5E7EB] dark:border-[#222226]" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onDeleteFile?.(file);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#DC2626] hover:bg-[#DC2626]/10"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t('homeFileMenuDelete')}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
-      {/* 3 Quick Actions: فتح | تنزيل للجهاز | مشاركة */}
-      <div className="grid grid-cols-3 gap-2">
+      {/* Primary Action Strip: Open in Reader | Native Share | Delete */}
+      <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => onOpenInReader?.(file)}
           data-testid={`download-open-${file.id}`}
-          className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-[#E52521] hover:bg-[#C81E1A] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+          className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
         >
           <BookOpen className="w-3.5 h-3.5 shrink-0" />
           <span>{t('homeDownloadsOpenBtn')}</span>
@@ -422,21 +634,11 @@ function DownloadOutputCard({
 
         <button
           type="button"
-          onClick={() => onDownloadFile?.(file)}
-          data-testid={`download-save-${file.id}`}
-          className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] hover:border-[#E52521]/50 text-[#09090B] dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
-        >
-          <Download className="w-3.5 h-3.5 text-[#E52521] shrink-0" />
-          <span className="truncate">{t('homeDownloadsSaveDeviceBtn')}</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => onShareFile?.(file)}
           data-testid={`download-share-${file.id}`}
-          className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] hover:border-[#E52521]/50 text-[#09090B] dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+          className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] hover:border-[#DC2626]/50 text-[#09090B] dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
         >
-          <Share2 className="w-3.5 h-3.5 text-[#E52521] shrink-0" />
+          <Share2 className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
           <span>{t('homeDownloadsShareBtn')}</span>
         </button>
       </div>
@@ -445,12 +647,12 @@ function DownloadOutputCard({
 }
 
 /**
- * V3.0 Upgraded File-First Home Screen:
- * - 4 balanced Arabic tabs: مكتبتي | التحميلات | المجلدات | المفضلة
- * - Compact sort toggle (الأحدث / الاسم / الحجم) inside مكتبتي
- * - Hides large red "استيراد PDF" banner when library has 1+ files (shown ONLY inside empty state)
- * - Upgraded cards with reading progress bar, crisp file-type badge, and NO fake file paths
- * - Full custom Folders management & single-copy Downloads outputs list
+ * V4.0 Stage 2 — MIRVA 4-Tab Home Screen Architecture:
+ * Exact Order:
+ *   1) الأخيرة (Recent) — Top Hero Resume Card + Recent Activity List
+ *   2) التحميلات (Downloads) — Studio outputs in /Download/MIRVA/AhmedsPaper/ + local Vault outputs
+ *   3) مكتبتي (My Library) — Native Device Folder Discovery + Custom Folders + Format Filter Pills
+ *   4) المفضلة (Favorites) — Unified starred documents across Device, Downloads, and Recent
  */
 export function HomeHubView({
   files = [],
@@ -460,6 +662,16 @@ export function HomeHubView({
   searchQuery = '',
   isImporting = false,
   openCreateFolderSignal = 0,
+  isNativeAndroid = false,
+  storagePermissionGranted = true,
+  isScanningDevice = false,
+  deviceFolders = [],
+  mirvaDownloads = [],
+  deviceFavorites = {},
+  onRequestStoragePermission,
+  onRescanDeviceDocuments,
+  onOpenDeviceFile,
+  onToggleDeviceFavorite,
   onImportPdfFiles,
   onLinkLocalFolder,
   onOpenSamplePdf,
@@ -478,15 +690,17 @@ export function HomeHubView({
   onAssignFileToFolder,
 }) {
   const { lang, isRtl, t } = useI18n();
-  const [filterTab, setFilterTab] = useState('library'); // 'library' | 'downloads' | 'folders' | 'favorites'
+  const [filterTab, setFilterTab] = useState('recent'); // 'recent' | 'downloads' | 'library' | 'favorites'
   const [sortBy, setSortBy] = useState('recent'); // 'recent' | 'name' | 'size'
   const [sortOrder, setSortOrder] = useState('desc'); // 'desc' | 'asc'
-  const [activeFolderId, setActiveFolderId] = useState(null);
+  const [formatFilter, setFormatFilter] = useState('all'); // 'all' | 'pdf' | 'docx' | 'pptx'
+  const [activeCustomFolderId, setActiveCustomFolderId] = useState(null);
+  const [activeDeviceFolderPath, setActiveDeviceFolderPath] = useState(null);
 
   const [renamingFile, setRenamingFile] = useState(null);
   const [renameInput, setRenameInput] = useState('');
 
-  const [folderModalMode, setFolderModalMode] = useState(null); // null | { type: 'create' } | { type: 'rename', folder }
+  const [folderModalMode, setFolderModalMode] = useState(null);
   const [folderNameInput, setFolderNameInput] = useState('');
 
   const [movingFile, setMovingFile] = useState(null);
@@ -517,8 +731,9 @@ export function HomeHubView({
   useEffect(() => {
     if (openCreateFolderSignal > lastFolderSignalRef.current) {
       lastFolderSignalRef.current = openCreateFolderSignal;
-      setFilterTab('folders');
-      setActiveFolderId(null);
+      setFilterTab('library');
+      setActiveCustomFolderId(null);
+      setActiveDeviceFolderPath(null);
       setSortMenuOpen(false);
       setFolderNameInput('');
       setFolderModalMode({ type: 'create' });
@@ -526,7 +741,9 @@ export function HomeHubView({
   }, [openCreateFolderSignal]);
 
   const supportsDirectoryPicker =
-    typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
+    !isNativeAndroid &&
+    typeof window !== 'undefined' &&
+    typeof window.showDirectoryPicker === 'function';
 
   const combinedFiles = useMemo(() => {
     const map = new Map();
@@ -545,47 +762,61 @@ export function HomeHubView({
     return map;
   }, [folders]);
 
-  const folderCountById = useMemo(() => {
-    const counts = new Map();
+  const customFolderStatsById = useMemo(() => {
+    const map = new Map();
     for (const f of combinedFiles) {
-      if (f.folderId) {
-        counts.set(f.folderId, (counts.get(f.folderId) || 0) + 1);
-      }
+      if (!f.folderId) continue;
+      const entry = map.get(f.folderId) || { total: 0, pdf: 0, docx: 0, pptx: 0 };
+      entry.total += 1;
+      const fmt = normalizeDocFormat(f);
+      entry[fmt] = (entry[fmt] || 0) + 1;
+      map.set(f.folderId, entry);
     }
-    return counts;
+    return map;
   }, [combinedFiles]);
 
-  const activeFolder = useMemo(
-    () => folders.find((f) => f.id === activeFolderId) || null,
-    [folders, activeFolderId]
+  const activeCustomFolder = useMemo(
+    () => folders.find((f) => f.id === activeCustomFolderId) || null,
+    [folders, activeCustomFolderId]
   );
 
-  // If active folder was deleted, return to root folders grid
-  useEffect(() => {
-    if (activeFolderId && !folders.some((f) => f.id === activeFolderId)) {
-      setActiveFolderId(null);
-    }
-  }, [activeFolderId, folders]);
+  const activeDeviceFolder = useMemo(
+    () => deviceFolders.find((df) => df.folderPath === activeDeviceFolderPath) || null,
+    [deviceFolders, activeDeviceFolderPath]
+  );
 
-  const visibleFiles = useMemo(
+  useEffect(() => {
+    if (activeCustomFolderId && !folders.some((f) => f.id === activeCustomFolderId)) {
+      setActiveCustomFolderId(null);
+    }
+  }, [activeCustomFolderId, folders]);
+
+  useEffect(() => {
+    if (
+      activeDeviceFolderPath &&
+      !deviceFolders.some((df) => df.folderPath === activeDeviceFolderPath)
+    ) {
+      setActiveDeviceFolderPath(null);
+    }
+  }, [activeDeviceFolderPath, deviceFolders]);
+
+  const normQuery = useMemo(() => normalizeSearchString(searchQuery), [searchQuery]);
+
+  // Tab 1 (Recent): All recently opened documents sorted by lastOpened descending
+  const recentFiles = useMemo(
     () =>
       filterVaultFiles(combinedFiles, {
-        filterTab,
-        sortBy: filterTab === 'library' ? sortBy : 'recent',
+        filterTab: 'library',
+        sortBy,
         sortOrder,
-        folderId: filterTab === 'folders' ? activeFolderId : null,
         query: searchQuery,
       }),
-    [combinedFiles, filterTab, sortBy, sortOrder, activeFolderId, searchQuery]
+    [combinedFiles, sortBy, sortOrder, searchQuery]
   );
 
-  const downloadsCount = useMemo(
-    () => combinedFiles.filter((f) => Boolean(f.isGenerated)).length,
-    [combinedFiles]
-  );
-
+  // Top Hero Continue Reading Card on Tab 1 (Recent)
   const heroContinueDoc = useMemo(() => {
-    if (filterTab !== 'library' || searchQuery.trim()) return null;
+    if (filterTab !== 'recent' || searchQuery.trim()) return null;
 
     const fileById = new Map();
     for (const f of combinedFiles) {
@@ -597,17 +828,12 @@ export function HomeHubView({
 
     openReaderTabs.forEach((tab, idx) => {
       const vaultFile = fileById.get(tab.id);
-      const totalPages = Math.max(
-        1,
-        Number(tab.pageCount) || Number(vaultFile?.pageCount) || 1
-      );
+      const totalPages = Math.max(1, Number(tab.pageCount) || Number(vaultFile?.pageCount) || 1);
       const currentPage = Math.max(
         1,
         Math.min(totalPages, Number(tab.currentPage) || Number(vaultFile?.lastReadPage) || 1)
       );
       seenIds.add(tab.id);
-      if (totalPages <= 1 || currentPage >= totalPages) return;
-
       const lastOpened =
         Number(vaultFile?.lastOpened) ||
         Number(tab.lastOpened) ||
@@ -617,13 +843,11 @@ export function HomeHubView({
       candidates.push({
         id: tab.id,
         name: vaultFile?.name || tab.name,
-        docType: vaultFile?.docType || tab.docType || inferDocTypeFromName(tab.name, 'pdf'),
-        thumbnailDataUrl: vaultFile?.thumbnailDataUrl || tab.thumbnailDataUrl || '',
+        docType: normalizeDocFormat(vaultFile || tab),
+        originLabel: resolveOriginLabel(vaultFile || tab, folderNameById, lang),
         currentPage,
         totalPages,
         lastOpened,
-        hasProgress: currentPage > 1,
-        isOpenTab: true,
         onOpen: () => onResumeReaderTab?.(tab.id),
       });
     });
@@ -632,30 +856,213 @@ export function HomeHubView({
       if (seenIds.has(file.id)) continue;
       const totalPages = Math.max(1, Number(file.pageCount) || 1);
       const currentPage = Math.max(1, Math.min(totalPages, Number(file.lastReadPage) || 1));
-      if (totalPages <= 1 || currentPage <= 1 || currentPage >= totalPages) continue;
 
       candidates.push({
         id: file.id,
         name: file.name,
-        docType: file.docType || inferDocTypeFromName(file.name, 'pdf'),
-        thumbnailDataUrl: file.thumbnailDataUrl || '',
+        docType: normalizeDocFormat(file),
+        originLabel: resolveOriginLabel(file, folderNameById, lang),
         currentPage,
         totalPages,
         lastOpened: Number(file.lastOpened) || Number(file.createdAt) || 0,
-        hasProgress: true,
-        isOpenTab: false,
         onOpen: () => onOpenFileInReader?.(file),
       });
     }
 
     if (candidates.length === 0) return null;
-    candidates.sort((a, b) => {
-      if (b.lastOpened !== a.lastOpened) return b.lastOpened - a.lastOpened;
-      if (b.hasProgress !== a.hasProgress) return Number(b.hasProgress) - Number(a.hasProgress);
-      return Number(b.isOpenTab) - Number(a.isOpenTab);
-    });
+    candidates.sort((a, b) => b.lastOpened - a.lastOpened);
     return candidates[0];
-  }, [filterTab, searchQuery, combinedFiles, openReaderTabs, onResumeReaderTab, onOpenFileInReader]);
+  }, [
+    filterTab,
+    searchQuery,
+    combinedFiles,
+    openReaderTabs,
+    folderNameById,
+    lang,
+    onResumeReaderTab,
+    onOpenFileInReader,
+  ]);
+
+  // Tab 2 (Downloads): Merge local Vault generated outputs + native /Download/MIRVA/AhmedsPaper/
+  const mergedDownloadFiles = useMemo(() => {
+    const vaultGenerated = combinedFiles.filter((f) => Boolean(f.isGenerated));
+    const seenPaths = new Set();
+    const seenNames = new Set();
+    const result = [];
+
+    for (const vf of vaultGenerated) {
+      if (vf.nativePath) seenPaths.add(vf.nativePath);
+      seenNames.add(String(vf.name || '').toLowerCase());
+      result.push(vf);
+    }
+
+    for (const nf of mirvaDownloads) {
+      if (!nf?.path) continue;
+      if (seenPaths.has(nf.path)) continue;
+      if (seenNames.has(String(nf.name || '').toLowerCase())) continue;
+      seenPaths.add(nf.path);
+      result.push({
+        id: `mirva-dl-${nf.path}`,
+        name: nf.name,
+        path: nf.path,
+        nativePath: nf.path,
+        webUrl: nf.webUrl,
+        nativeWebUrl: nf.webUrl,
+        extension: nf.extension,
+        docType: normalizeDocFormat(nf),
+        mimeType: nf.mimeType,
+        size: nf.size,
+        createdAt: nf.lastModified,
+        lastModified: nf.lastModified,
+        lastOpened: nf.lastModified,
+        folderName: nf.folderName || 'AhmedsPaper',
+        relativeFolder: nf.relativeFolder || 'Download/MIRVA/AhmedsPaper',
+        sourceType: 'mirva-download',
+        isGenerated: true,
+        isMirvaDownload: true,
+        favorite: Boolean(deviceFavorites?.[nf.path]),
+      });
+    }
+
+    const filtered = normQuery
+      ? result.filter((f) =>
+          normalizeSearchString(`${f.name || ''} ${f.sourceTool || ''}`).includes(normQuery)
+        )
+      : result;
+
+    return filtered.sort(
+      (a, b) =>
+        (Number(b.createdAt) || Number(b.lastModified) || 0) -
+        (Number(a.createdAt) || Number(a.lastModified) || 0)
+    );
+  }, [combinedFiles, mirvaDownloads, deviceFavorites, normQuery]);
+
+  // Tab 3 (My Library): Filtered Custom Folders & Device Folders + Drill-down files
+  const filteredCustomFolders = useMemo(() => {
+    return folders.filter((folder) => {
+      if (normQuery && !normalizeSearchString(folder.name).includes(normQuery)) {
+        return false;
+      }
+      if (formatFilter === 'all') return true;
+      const stats = customFolderStatsById.get(folder.id);
+      return Boolean(stats && (stats[formatFilter] || 0) > 0);
+    });
+  }, [folders, customFolderStatsById, formatFilter, normQuery]);
+
+  const filteredDeviceFolders = useMemo(() => {
+    return deviceFolders.filter((df) => {
+      const pdfCount = Number(df.counts?.pdf) || 0;
+      const docxCount = (Number(df.counts?.docx) || 0) + (Number(df.counts?.doc) || 0);
+      const pptxCount = (Number(df.counts?.pptx) || 0) + (Number(df.counts?.ppt) || 0);
+
+      if (formatFilter === 'pdf' && pdfCount === 0) return false;
+      if (formatFilter === 'docx' && docxCount === 0) return false;
+      if (formatFilter === 'pptx' && pptxCount === 0) return false;
+
+      if (normQuery) {
+        const folderHay = normalizeSearchString(`${df.folderName} ${df.relativePath}`);
+        const hasMatchingFile = (df.files || []).some((f) =>
+          normalizeSearchString(f.name).includes(normQuery)
+        );
+        return folderHay.includes(normQuery) || hasMatchingFile;
+      }
+      return true;
+    });
+  }, [deviceFolders, formatFilter, normQuery]);
+
+  const activeFolderDrillFiles = useMemo(() => {
+    if (activeCustomFolder) {
+      return combinedFiles
+        .filter((f) => f.folderId === activeCustomFolder.id)
+        .filter((f) => formatFilter === 'all' || normalizeDocFormat(f) === formatFilter)
+        .filter((f) => !normQuery || normalizeSearchString(f.name).includes(normQuery))
+        .sort((a, b) => (b.lastOpened || b.createdAt || 0) - (a.lastOpened || a.createdAt || 0));
+    }
+    if (activeDeviceFolder) {
+      return (activeDeviceFolder.files || [])
+        .map((nf) => ({
+          id: `device-${nf.path}`,
+          name: nf.name,
+          path: nf.path,
+          nativePath: nf.path,
+          webUrl: nf.webUrl,
+          nativeWebUrl: nf.webUrl,
+          extension: nf.extension,
+          docType: normalizeDocFormat(nf),
+          mimeType: nf.mimeType,
+          size: nf.size,
+          lastModified: nf.lastModified,
+          folderName: nf.folderName,
+          folderPath: nf.folderPath,
+          relativeFolder: nf.relativeFolder,
+          sourceType: 'device',
+          favorite: Boolean(deviceFavorites?.[nf.path]),
+        }))
+        .filter((f) => formatFilter === 'all' || normalizeDocFormat(f) === formatFilter)
+        .filter((f) => !normQuery || normalizeSearchString(f.name).includes(normQuery));
+    }
+    return [];
+  }, [activeCustomFolder, activeDeviceFolder, combinedFiles, deviceFavorites, formatFilter, normQuery]);
+
+  // Tab 4 (Favorites): Unified across Vault/Recent, Downloads, and Device Folders
+  const unifiedFavorites = useMemo(() => {
+    const result = [];
+    const seenPaths = new Set();
+
+    for (const vf of combinedFiles) {
+      if (!vf.favorite) continue;
+      if (vf.nativePath) seenPaths.add(vf.nativePath);
+      result.push(vf);
+    }
+
+    for (const [pathKey, df] of Object.entries(deviceFavorites || {})) {
+      if (!df || seenPaths.has(pathKey)) continue;
+      seenPaths.add(pathKey);
+      result.push({
+        ...df,
+        id: df.id || `device-fav-${pathKey}`,
+        nativePath: pathKey,
+        sourceType: df.sourceType || 'device',
+        docType: normalizeDocFormat(df),
+        favorite: true,
+      });
+    }
+
+    const filtered = normQuery
+      ? result.filter((f) => normalizeSearchString(f.name).includes(normQuery))
+      : result;
+
+    return filtered.sort(
+      (a, b) =>
+        (Number(b.lastOpened) || Number(b.lastModified) || Number(b.createdAt) || 0) -
+        (Number(a.lastOpened) || Number(a.lastModified) || Number(a.createdAt) || 0)
+    );
+  }, [combinedFiles, deviceFavorites, normQuery]);
+
+  const handleOpenAnyFile = (file) => {
+    if (!file) return;
+    if (file.sourceType === 'device' || file.sourceType === 'mirva-download') {
+      onOpenDeviceFile?.(file);
+    } else {
+      onOpenFileInReader?.(file);
+    }
+  };
+
+  const handleToggleAnyFavorite = (file) => {
+    if (!file) return;
+    if (file.sourceType === 'device' || file.sourceType === 'mirva-download') {
+      onToggleDeviceFavorite?.(file);
+    } else {
+      onToggleFileFavorite?.(file.id);
+    }
+  };
+
+  const isFileFavorited = (file) => {
+    if (!file) return false;
+    if (file.favorite) return true;
+    const key = file.nativePath || file.path;
+    return Boolean(key && deviceFavorites?.[key]);
+  };
 
   const handleFileInput = (e) => {
     const picked = Array.from(e.target.files || []).filter(Boolean);
@@ -667,13 +1074,17 @@ export function HomeHubView({
 
   const openRenameModal = (file) => {
     setRenamingFile(file);
-    setRenameInput(file.name.replace(/\.(pdf|docx|pptx)$/i, ''));
+    setRenameInput(stripDocExtension(file.name));
   };
 
   const submitRename = (e) => {
     e.preventDefault();
     if (!renamingFile || !renameInput.trim()) return;
-    onRenameFile?.(renamingFile.id, renameInput.trim());
+    if (renamingFile.sourceType === 'mirva-download') {
+      onRenameFile?.(renamingFile, renameInput.trim());
+    } else {
+      onRenameFile?.(renamingFile.id, renameInput.trim());
+    }
     setRenamingFile(null);
     setRenameInput('');
   };
@@ -691,11 +1102,23 @@ export function HomeHubView({
     setFolderNameInput('');
   };
 
+  // EXACT 4-TAB ORDER: الأخيرة / Recent | التحميلات / Downloads | مكتبتي / My Library | المفضلة / Favorites
   const filterTabs = [
+    { id: 'recent', label: t('homeTabRecent') },
+    {
+      id: 'downloads',
+      label: t('homeTabDownloads'),
+      badge: mergedDownloadFiles.length > 0 ? mergedDownloadFiles.length : null,
+    },
     { id: 'library', label: t('homeTabLibrary') },
-    { id: 'downloads', label: t('homeTabDownloads'), badge: downloadsCount > 0 ? downloadsCount : null },
-    { id: 'folders', label: t('homeTabFolders') },
     { id: 'favorites', label: t('homeTabFavorites') },
+  ];
+
+  const formatPills = [
+    { id: 'all', label: t('homeLibraryFilterAll'), activeCls: 'bg-[#09090B] dark:bg-white text-white dark:text-[#09090B]' },
+    { id: 'pdf', label: 'PDF', activeCls: 'bg-[#DC2626] text-white' },
+    { id: 'docx', label: 'DOCX', activeCls: 'bg-[#2563EB] text-white' },
+    { id: 'pptx', label: 'PPTX', activeCls: 'bg-[#EA580C] text-white' },
   ];
 
   const sortOptions = [
@@ -707,18 +1130,31 @@ export function HomeHubView({
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
   const hasAnyFiles = combinedFiles.length > 0;
   const activeSortOption = sortOptions.find((opt) => opt.id === sortBy) || sortOptions[0];
+  const isInsideLibraryFolder = filterTab === 'library' && Boolean(activeCustomFolder || activeDeviceFolder);
+
   const subHeaderLabel =
     filterTab === 'downloads'
       ? t('homeTabDownloads')
-      : filterTab === 'folders'
-        ? activeFolder
-          ? activeFolder.name
-          : t('homeTabFolders')
+      : filterTab === 'library'
+        ? activeCustomFolder
+          ? activeCustomFolder.name
+          : activeDeviceFolder
+            ? activeDeviceFolder.folderName
+            : t('homeTabLibrary')
         : filterTab === 'favorites'
           ? t('homeTabFavorites')
-          : t('homeAllFilesLabel');
+          : t('homeTabRecent');
+
   const subHeaderCount =
-    filterTab === 'folders' && !activeFolder ? folders.length : visibleFiles.length;
+    filterTab === 'downloads'
+      ? mergedDownloadFiles.length
+      : filterTab === 'library'
+        ? isInsideLibraryFolder
+          ? activeFolderDrillFiles.length
+          : filteredCustomFolders.length + filteredDeviceFolders.length
+        : filterTab === 'favorites'
+          ? unifiedFavorites.length
+          : recentFiles.length;
 
   return (
     <div
@@ -738,15 +1174,14 @@ export function HomeHubView({
         aria-label={t('homeImportPdf')}
       />
 
-      {/* Sleek 2-Row Home Controls: Category Switcher + Balanced Utility Sub-Header */}
+      {/* Row 1 + Row 2 — 4-Tab Switcher & Balanced Utility Sub-Header */}
       <div className="space-y-2.5">
-        {/* Row 1 — Sleeker 4-Tab Category Switcher */}
         <div className="flex items-center justify-between gap-2.5">
           <div
             role="tablist"
             aria-label={t('navHome')}
             data-testid="home-filter-segmented"
-            className="ui-chrome grid grid-cols-4 p-[3px] rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] w-full sm:w-auto sm:min-w-[360px]"
+            className="ui-chrome grid grid-cols-4 p-[3px] rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] w-full sm:w-auto sm:min-w-[380px]"
           >
             {filterTabs.map((tab) => {
               const active = filterTab === tab.id;
@@ -760,12 +1195,15 @@ export function HomeHubView({
                   onClick={() => {
                     setFilterTab(tab.id);
                     setSortMenuOpen(false);
-                    if (tab.id !== 'folders') setActiveFolderId(null);
+                    if (tab.id !== 'library') {
+                      setActiveCustomFolderId(null);
+                      setActiveDeviceFolderPath(null);
+                    }
                     resetAncestorUiScrollTop(homeRootRef.current);
                   }}
-                  className={`min-h-[32px] px-2 sm:px-3 py-1 rounded-[9px] text-[11px] sm:text-xs font-bold whitespace-nowrap transition-colors inline-flex items-center justify-center gap-1 select-none ${
+                  className={`min-h-[34px] px-2 sm:px-3 py-1 rounded-[9px] text-[11px] sm:text-xs font-bold whitespace-nowrap transition-colors inline-flex items-center justify-center gap-1 select-none ${
                     active
-                      ? 'bg-[#E52521] text-white'
+                      ? 'bg-[#DC2626] text-white'
                       : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-white'
                   }`}
                 >
@@ -775,7 +1213,7 @@ export function HomeHubView({
                       className={`px-1.5 py-0.2 rounded-full text-[10px] font-black tabular-nums ${
                         active
                           ? 'bg-white/20 text-white'
-                          : 'bg-[#E52521]/10 text-[#E52521]'
+                          : 'bg-[#DC2626]/12 text-[#DC2626]'
                       }`}
                     >
                       {tab.badge}
@@ -791,20 +1229,19 @@ export function HomeHubView({
               type="button"
               onClick={onLinkLocalFolder}
               data-testid="home-link-folder-btn"
-              className="hidden sm:inline-flex min-h-[34px] items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] hover:border-[#E52521]/60 text-xs font-bold text-[#09090B] dark:text-white whitespace-nowrap transition-colors shrink-0 select-none"
+              className="hidden sm:inline-flex min-h-[34px] items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] hover:border-[#DC2626]/60 text-xs font-bold text-[#09090B] dark:text-white whitespace-nowrap transition-colors shrink-0 select-none"
             >
-              <FolderPlus className="w-3.5 h-3.5 text-[#E52521]" />
+              <FolderPlus className="w-3.5 h-3.5 text-[#DC2626]" />
               <span>{t('homeLinkFolder')}</span>
             </button>
           )}
         </div>
 
-        {/* Row 2 — Single Balanced Utility Sub-Header */}
+        {/* Utility Sub-Header */}
         <div
           data-testid="home-utility-subheader"
           className="flex items-center justify-between gap-2 min-h-[32px]"
         >
-          {/* Right Side (RTL Start): Subtle section context label + live item count */}
           <div
             data-testid="home-sub-header-label"
             className="text-xs font-bold text-[#52525B] dark:text-[#A1A1AA] select-none truncate min-w-0"
@@ -813,9 +1250,8 @@ export function HomeHubView({
             <span className="tabular-nums">({subHeaderCount})</span>
           </div>
 
-          {/* Left Side (RTL End): Compact dark pill sort trigger + opaque popover OR New Folder */}
           <div className="flex items-center gap-2 shrink-0">
-            {filterTab === 'library' && hasAnyFiles && (
+            {filterTab === 'recent' && hasAnyFiles && (
               <div ref={sortMenuRef} className="relative">
                 <button
                   type="button"
@@ -827,9 +1263,9 @@ export function HomeHubView({
                   className="ui-chrome h-8 px-3 rounded-full border border-[#E5E7EB] dark:border-white/12 bg-[#F4F4F6] dark:bg-[#141418] text-[#18181B] dark:text-[#F4F4F5] hover:border-[#D4D4D8] dark:hover:border-white/25 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap select-none transition-colors"
                 >
                   {sortOrder === 'desc' ? (
-                    <ArrowDown className="w-3.5 h-3.5 text-[#E52521] shrink-0" />
+                    <ArrowDown className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
                   ) : (
-                    <ArrowUp className="w-3.5 h-3.5 text-[#E52521] shrink-0" />
+                    <ArrowUp className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
                   )}
                   <span>{activeSortOption.label}</span>
                   <ChevronDown
@@ -863,12 +1299,12 @@ export function HomeHubView({
                             }}
                             className={`w-full px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
                               active
-                                ? 'bg-[#E52521]/10 text-[#E52521]'
+                                ? 'bg-[#DC2626]/10 text-[#DC2626]'
                                 : 'text-[#18181B] dark:text-[#E4E4E7] hover:bg-black/5 dark:hover:bg-white/5'
                             }`}
                           >
                             <span>{opt.label}</span>
-                            {active && <Check className="w-3.5 h-3.5 text-[#E52521] shrink-0" />}
+                            {active && <Check className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />}
                           </button>
                         );
                       })}
@@ -884,9 +1320,7 @@ export function HomeHubView({
                         data-testid="home-sort-order-desc"
                         onClick={() => {
                           if (sortOrder !== 'desc') {
-                            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-                              navigator.vibrate(15);
-                            }
+                            vibrateSinglePulse().catch(() => {});
                             playMivraChime();
                             setSortOrder('desc');
                           }
@@ -894,8 +1328,8 @@ export function HomeHubView({
                         }}
                         className={`px-2 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors ${
                           sortOrder === 'desc'
-                            ? 'bg-[#E52521]/12 text-[#E52521]'
-                            : 'text-[#52525B] dark:text-[#A1A1AA] hover:bg-black/5 dark:hover:bg-white/5 hover:text-[#18181B] dark:hover:text-white'
+                            ? 'bg-[#DC2626]/12 text-[#DC2626]'
+                            : 'text-[#52525B] dark:text-[#A1A1AA] hover:bg-black/5 dark:hover:bg-white/5'
                         }`}
                       >
                         <ArrowDown className="w-3 h-3 shrink-0" />
@@ -908,9 +1342,7 @@ export function HomeHubView({
                         data-testid="home-sort-order-asc"
                         onClick={() => {
                           if (sortOrder !== 'asc') {
-                            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-                              navigator.vibrate(15);
-                            }
+                            vibrateSinglePulse().catch(() => {});
                             playMivraChime();
                             setSortOrder('asc');
                           }
@@ -918,8 +1350,8 @@ export function HomeHubView({
                         }}
                         className={`px-2 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors ${
                           sortOrder === 'asc'
-                            ? 'bg-[#E52521]/12 text-[#E52521]'
-                            : 'text-[#52525B] dark:text-[#A1A1AA] hover:bg-black/5 dark:hover:bg-white/5 hover:text-[#18181B] dark:hover:text-white'
+                            ? 'bg-[#DC2626]/12 text-[#DC2626]'
+                            : 'text-[#52525B] dark:text-[#A1A1AA] hover:bg-black/5 dark:hover:bg-white/5'
                         }`}
                       >
                         <ArrowUp className="w-3 h-3 shrink-0" />
@@ -931,310 +1363,164 @@ export function HomeHubView({
               </div>
             )}
 
-            {filterTab === 'folders' && !activeFolder && (
-              <button
-                type="button"
-                data-testid="folders-new-btn"
-                onClick={() => {
-                  setFolderNameInput('');
-                  setFolderModalMode({ type: 'create' });
-                }}
-                className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-full bg-[#E52521] hover:bg-[#C81E1A] text-white text-xs font-bold whitespace-nowrap transition-colors select-none"
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                <span>{t('homeFoldersNewBtn')}</span>
-              </button>
+            {filterTab === 'library' && !isInsideLibraryFolder && (
+              <>
+                {isNativeAndroid && storagePermissionGranted && (
+                  <button
+                    type="button"
+                    disabled={isScanningDevice}
+                    onClick={() => onRescanDeviceDocuments?.()}
+                    data-testid="library-rescan-btn"
+                    className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-full border border-[#E5E7EB] dark:border-white/12 bg-white dark:bg-[#141418] text-[#09090B] dark:text-white text-xs font-bold whitespace-nowrap transition-colors disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-[#DC2626] ${isScanningDevice ? 'animate-spin' : ''}`}
+                    />
+                    <span>{t('homeLibraryRescanBtn')}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="folders-new-btn"
+                  onClick={() => {
+                    setFolderNameInput('');
+                    setFolderModalMode({ type: 'create' });
+                  }}
+                  className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold whitespace-nowrap transition-colors select-none"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>{t('homeFoldersNewBtn')}</span>
+                </button>
+              </>
             )}
           </div>
         </div>
       </div>
 
-      {/* Elevated Hero Continue Reading Card (مكتبتي tab only, no search query, unfinished doc) */}
-      {heroContinueDoc && (() => {
-        const { docType, badgeCls } = getDocTypeBadge(heroContinueDoc);
-        const progressPercent = Math.max(
-          2,
-          Math.min(100, Math.round((heroContinueDoc.currentPage / heroContinueDoc.totalPages) * 100))
-        );
-        const progressText =
-          lang === 'en'
-            ? `Page ${heroContinueDoc.currentPage} of ${heroContinueDoc.totalPages}`
-            : `ص ${heroContinueDoc.currentPage} من ${heroContinueDoc.totalPages}`;
+      {/* ================================================================= */}
+      {/* TAB 1 — الأخيرة (Recent): Hero Continue Reading + Recent Activity */}
+      {/* ================================================================= */}
+      {filterTab === 'recent' && (
+        <div className="space-y-4">
+          {heroContinueDoc && (() => {
+            const { docType, badgeCls } = getDocTypeBadge(heroContinueDoc);
+            const progressPercent = Math.max(
+              0,
+              Math.min(100, Math.round((heroContinueDoc.currentPage / heroContinueDoc.totalPages) * 100))
+            );
+            const progressText =
+              lang === 'en'
+                ? `Page ${heroContinueDoc.currentPage} of ${heroContinueDoc.totalPages}`
+                : `صفحة ${heroContinueDoc.currentPage} من ${heroContinueDoc.totalPages}`;
 
-        return (
-          <button
-            type="button"
-            data-testid="continue-reading-hero"
-            onClick={heroContinueDoc.onOpen}
-            className="ui-chrome group relative overflow-hidden w-full text-start rounded-2xl border border-[#E60026]/30 bg-white dark:bg-[#111115] hover:border-[#E60026]/55 dark:hover:border-[#E60026]/60 shadow-[0_8px_24px_rgba(0,0,0,0.06)] dark:shadow-[0_12px_30px_rgba(0,0,0,0.65)] p-3.5 sm:p-4 select-none transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E60026]"
-          >
-            {/* Subtle ~8% radial crimson surface tint */}
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_90%_15%,rgba(230,0,38,0.08),transparent_68%)] ltr:bg-[radial-gradient(circle_at_10%_15%,rgba(230,0,38,0.08),transparent_68%)]"
-            />
-
-            <div className="relative z-10">
-              {/* Top eyebrow label */}
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] mb-2.5">
-                <BookOpen className="w-3.5 h-3.5 text-[#E60026]/85 shrink-0" />
-                <span>{t('homeContinueReading')}</span>
-                <span
-                  dir="ltr"
-                  className={`ms-1 px-1.5 py-0.5 rounded ${badgeCls} text-[9px] font-black text-white leading-none uppercase`}
-                >
-                  {docType}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-3 min-w-0">
-                {/* Crimson Rounded Reading Icon Badge + Title + Progress */}
-                <div className="flex-1 min-w-0 flex items-center gap-3">
-                  <div
-                    data-testid="continue-reading-hero-badge"
-                    className="w-12 h-12 rounded-xl bg-[#E60026] text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(230,0,38,0.35)]"
-                  >
-                    <BookOpen className="w-6 h-6 text-white" strokeWidth={2.2} />
-                  </div>
-
-                  <div className="flex-1 min-w-0">
-                    <p
-                      dir="auto"
-                      title={heroContinueDoc.name}
-                      className="text-sm sm:text-[15px] font-extrabold text-[#09090B] dark:text-white leading-snug line-clamp-2 break-words"
-                    >
-                      {stripDocExtension(heroContinueDoc.name)}
-                    </p>
-                    <p className="mt-1 text-[11px] font-semibold text-[#52525B] dark:text-[#A1A1AA] tabular-nums">
-                      {progressText}
-                    </p>
-
-                    {/* Rounded 3px RTL-aware progress bar */}
-                    <div
-                      role="progressbar"
-                      aria-valuemin={1}
-                      aria-valuemax={heroContinueDoc.totalPages}
-                      aria-valuenow={heroContinueDoc.currentPage}
-                      className="mt-2 w-full h-[3px] rounded-full bg-black/[0.08] dark:bg-white/[0.1] overflow-hidden flex justify-start"
-                    >
-                      <div
-                        style={{
-                          width: `${progressPercent}%`,
-                          backgroundColor: '#E60026',
-                          borderRadius: '9999px',
-                        }}
-                        className="h-full transition-[width] duration-300"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Compact Crimson Pill CTA on the left side (RTL End) */}
-                <span
-                  data-testid="continue-reading-cta"
-                  className="shrink-0 inline-flex items-center justify-center px-3.5 py-1.5 rounded-full bg-[#E60026] group-hover:bg-[#C80020] text-white text-xs font-extrabold shadow-[0_4px_12px_rgba(230,0,38,0.28)] transition-colors whitespace-nowrap"
-                >
-                  {t('homeContinueCta')}
-                </span>
-              </div>
-            </div>
-          </button>
-        );
-      })()}
-
-      {/* TAB 3: Custom Folders Grid OR Inside Selected Folder */}
-      {filterTab === 'folders' && !activeFolder ? (
-        folders.length === 0 ? (
-          <div
-            data-testid="home-folders-empty"
-            className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-12 text-center flex flex-col items-center"
-          >
-            <div className="w-14 h-14 rounded-2xl bg-[#E52521]/10 text-[#E52521] flex items-center justify-center mb-4">
-              <FolderPlus className="w-6 h-6" />
-            </div>
-            <h2 className="text-base sm:text-lg font-extrabold text-[#09090B] dark:text-[#FFFFFF]">
-              {t('homeFoldersEmptyTitle')}
-            </h2>
-            <p className="mt-1.5 text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] max-w-md leading-relaxed">
-              {t('homeFoldersEmptyDesc')}
-            </p>
-            <button
-              type="button"
-              data-testid="folders-empty-create-btn"
-              onClick={() => {
-                setFolderNameInput('');
-                setFolderModalMode({ type: 'create' });
-              }}
-              className="mt-5 min-h-[42px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#E52521] hover:bg-[#C81E1A] text-white text-xs sm:text-sm font-bold transition-colors"
-            >
-              <FolderPlus className="w-4 h-4" />
-              <span>{t('homeFoldersCreateTitle')}</span>
-            </button>
-          </div>
-        ) : (
-          <div
-            data-testid="home-folders-grid"
-            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"
-          >
-            {folders.map((folder) => {
-              const count = folderCountById.get(folder.id) || 0;
-              return (
-                <div
-                  key={folder.id}
-                  data-testid={`folder-card-${folder.id}`}
-                  className="ui-chrome group relative rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] hover:border-[#E52521]/60 transition-colors flex flex-col"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveFolderId(folder.id);
-                      resetAncestorUiScrollTop(homeRootRef.current);
-                    }}
-                    data-testid={`open-folder-${folder.id}`}
-                    className="w-full p-4 text-start flex flex-col items-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E52521] rounded-2xl"
-                  >
-                    <span className="w-10 h-10 rounded-xl bg-[#E52521]/10 text-[#E52521] flex items-center justify-center mb-3 group-hover:bg-[#E52521] group-hover:text-white transition-colors">
-                      <FolderOpen className="w-5 h-5" />
-                    </span>
-                    <span className="text-sm font-extrabold text-[#09090B] dark:text-white truncate w-full">
-                      {folder.name}
-                    </span>
-                    <span className="mt-1 text-[11px] text-[#52525B] dark:text-[#A1A1AA] tabular-nums">
-                      {count} {t('filesWord')}
-                    </span>
-                  </button>
-
-                  <div
-                    className={`absolute top-2.5 ${
-                      isRtl ? 'left-2.5' : 'right-2.5'
-                    } flex items-center gap-1`}
-                  >
-                    <button
-                      type="button"
-                      data-testid={`rename-folder-btn-${folder.id}`}
-                      aria-label={`${t('homeFoldersRenameTitle')} ${folder.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setFolderNameInput(folder.name);
-                        setFolderModalMode({ type: 'rename', folder });
-                      }}
-                      className="w-7 h-7 rounded-lg text-[#71717A] hover:text-[#09090B] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center justify-center transition-colors"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`delete-folder-btn-${folder.id}`}
-                      aria-label={`${t('homeFileMenuDelete')} ${folder.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteFolder?.(folder.id);
-                      }}
-                      className="w-7 h-7 rounded-lg text-[#71717A] hover:text-[#E52521] hover:bg-[#E52521]/10 inline-flex items-center justify-center transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )
-      ) : filterTab === 'downloads' ? (
-        /* TAB 2: التحميلات (Outputs / Generated Files) */
-        visibleFiles.length === 0 ? (
-          <div
-            data-testid="home-downloads-empty"
-            className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-12 text-center flex flex-col items-center"
-          >
-            <div className="w-14 h-14 rounded-2xl bg-[#E52521]/10 text-[#E52521] flex items-center justify-center mb-4">
-              <Download className="w-6 h-6" />
-            </div>
-            <h2 className="text-base sm:text-lg font-extrabold text-[#09090B] dark:text-[#FFFFFF]">
-              {searchQuery.trim() ? t('homeNoResults') : t('homeDownloadsEmptyTitle')}
-            </h2>
-            <p className="mt-1.5 text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] max-w-md leading-relaxed">
-              {t('homeDownloadsEmptyDesc')}
-            </p>
-          </div>
-        ) : (
-          <div data-testid="home-downloads-list" className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {visibleFiles.map((file) => (
-              <DownloadOutputCard
-                key={file.id}
-                file={file}
-                onOpenInReader={onOpenFileInReader}
-                onDownloadFile={onDownloadFile}
-                onShareFile={onShareFile}
-                onDeleteFile={onDeleteFile}
-              />
-            ))}
-          </div>
-        )
-      ) : (
-        /* TAB 1 (مكتبتي), TAB 3 Inside Folder, or TAB 4 (المفضلة) */
-        <div className="space-y-3">
-          {filterTab === 'folders' && activeFolder && (
-            <div className="flex items-center justify-between gap-2 pb-1">
+            return (
               <button
                 type="button"
-                data-testid="folder-back-btn"
-                onClick={() => {
-                  setActiveFolderId(null);
-                  resetAncestorUiScrollTop(homeRootRef.current);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] text-xs font-bold text-[#09090B] dark:text-white hover:border-[#E52521]/60 transition-colors"
+                data-testid="continue-reading-hero"
+                onClick={heroContinueDoc.onOpen}
+                className="ui-chrome group relative overflow-hidden w-full text-start rounded-2xl border border-[#DC2626]/35 bg-white dark:bg-[#111115] hover:border-[#DC2626]/65 shadow-[0_8px_24px_rgba(0,0,0,0.06)] dark:shadow-[0_12px_30px_rgba(0,0,0,0.65)] p-4 select-none transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
               >
-                <BackIcon className="w-3.5 h-3.5 text-[#E52521]" />
-                <span>{t('homeFoldersBackAll')}</span>
-              </button>
-              <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#09090B] dark:text-white">
-                <FolderOpen className="w-4 h-4 text-[#E52521]" />
-                <span>{activeFolder.name}</span>
-              </div>
-            </div>
-          )}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_90%_15%,rgba(220,38,38,0.10),transparent_68%)] ltr:bg-[radial-gradient(circle_at_10%_15%,rgba(220,38,38,0.10),transparent_68%)]"
+                />
 
-          {visibleFiles.length === 0 ? (
+                <div className="relative z-10">
+                  {/* Top eyebrow: Continue Reading + Format Badge + Source Origin */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-[#71717A] dark:text-[#A1A1AA] mb-2.5">
+                    <BookOpen className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+                    <span>{t('homeContinueReading')}</span>
+                    <span
+                      dir="ltr"
+                      className={`px-1.5 py-0.5 rounded ${badgeCls} text-[9px] font-black text-white leading-none uppercase`}
+                    >
+                      {docType}
+                    </span>
+                    {heroContinueDoc.originLabel && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-[10px] font-semibold text-[#52525B] dark:text-[#D4D4D8] truncate max-w-[180px]">
+                        <Folder className="w-2.5 h-2.5 text-[#DC2626] shrink-0" />
+                        <span className="truncate">{heroContinueDoc.originLabel}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+                    <div className="flex-1 min-w-0 flex items-center gap-3">
+                      <div
+                        data-testid="continue-reading-hero-badge"
+                        className="w-12 h-12 rounded-xl bg-[#DC2626] text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(220,38,38,0.35)]"
+                      >
+                        <BookOpen className="w-6 h-6 text-white" strokeWidth={2.2} />
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <p
+                          dir="auto"
+                          title={heroContinueDoc.name}
+                          className="text-sm sm:text-[15px] font-extrabold text-[#09090B] dark:text-white leading-snug line-clamp-2 break-words"
+                        >
+                          {stripDocExtension(heroContinueDoc.name)}
+                        </p>
+                        <div className="mt-1 flex items-center justify-between gap-2 text-[11px] font-semibold text-[#52525B] dark:text-[#A1A1AA] tabular-nums">
+                          <span>{progressText}</span>
+                          <span className="font-extrabold text-[#DC2626]">{progressPercent}%</span>
+                        </div>
+
+                        <div
+                          role="progressbar"
+                          aria-valuemin={1}
+                          aria-valuemax={heroContinueDoc.totalPages}
+                          aria-valuenow={heroContinueDoc.currentPage}
+                          className="mt-1.5 w-full h-[4px] rounded-full bg-black/[0.08] dark:bg-white/[0.1] overflow-hidden flex justify-start"
+                        >
+                          <div
+                            style={{
+                              width: `${Math.max(4, progressPercent)}%`,
+                              backgroundColor: '#DC2626',
+                              borderRadius: '9999px',
+                            }}
+                            className="h-full transition-[width] duration-300"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <span
+                      data-testid="continue-reading-cta"
+                      className="shrink-0 inline-flex items-center justify-center px-4 py-2 rounded-full bg-[#DC2626] group-hover:bg-[#B91C1C] text-white text-xs font-extrabold shadow-[0_4px_12px_rgba(220,38,38,0.28)] transition-colors whitespace-nowrap self-end sm:self-center"
+                    >
+                      {t('homeContinueResumeBtn')}
+                    </span>
+                  </div>
+                </div>
+              </button>
+            );
+          })()}
+
+          {recentFiles.length === 0 ? (
             <div
               data-testid="home-files-empty"
               className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-12 text-center flex flex-col items-center"
             >
-              <div className="w-14 h-14 rounded-2xl bg-[#E52521]/10 text-[#E52521] flex items-center justify-center mb-4">
-                {filterTab === 'favorites' ? (
-                  <Star className="w-6 h-6" />
-                ) : filterTab === 'folders' ? (
-                  <Folder className="w-6 h-6" />
-                ) : (
-                  <FileText className="w-6 h-6" />
-                )}
+              <div className="w-14 h-14 rounded-2xl bg-[#DC2626]/10 text-[#DC2626] flex items-center justify-center mb-4">
+                <FileText className="w-6 h-6" />
               </div>
               <h2 className="text-base sm:text-lg font-extrabold text-[#09090B] dark:text-[#FFFFFF]">
-                {searchQuery.trim()
-                  ? t('homeNoResults')
-                  : filterTab === 'favorites'
-                    ? t('homeEmptyFavTitle')
-                    : filterTab === 'folders'
-                      ? activeFolder?.name || t('homeTabFolders')
-                      : t('homeEmptyTitle')}
+                {searchQuery.trim() ? t('homeNoResults') : t('homeEmptyTitle')}
               </h2>
               <p className="mt-1.5 text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] max-w-md leading-relaxed">
-                {filterTab === 'favorites'
-                  ? t('homeEmptyFavDesc')
-                  : filterTab === 'folders'
-                    ? t('homeFoldersEmptyFolder')
-                    : t('homeEmptyDesc')}
+                {t('homeEmptyDesc')}
               </p>
 
-              {/* Show prominent red "استيراد PDF" button ONLY inside the welcoming empty state when library is completely empty */}
-              {filterTab === 'library' && !hasAnyFiles && !searchQuery.trim() && (
+              {!hasAnyFiles && !searchQuery.trim() && (
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     disabled={isImporting}
                     onClick={() => importInputRef.current?.click()}
                     data-testid="home-import-pdf-btn"
-                    className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#E52521] hover:bg-[#C81E1A] text-white text-xs sm:text-sm font-bold transition-colors disabled:opacity-60"
+                    className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs sm:text-sm font-bold transition-colors disabled:opacity-60"
                   >
                     {isImporting ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -1247,9 +1533,9 @@ export function HomeHubView({
                   <button
                     type="button"
                     onClick={onOpenScanner}
-                    className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] hover:border-[#E52521]/60 text-xs sm:text-sm font-bold text-[#09090B] dark:text-white transition-colors"
+                    className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] hover:border-[#DC2626]/60 text-xs sm:text-sm font-bold text-[#09090B] dark:text-white transition-colors"
                   >
-                    <ScanLine className="w-4 h-4 text-[#E52521]" />
+                    <ScanLine className="w-4 h-4 text-[#DC2626]" />
                     <span>{t('quickCreateScanTitle')}</span>
                   </button>
 
@@ -1257,9 +1543,9 @@ export function HomeHubView({
                     type="button"
                     onClick={onOpenSamplePdf}
                     data-testid="home-try-sample-pdf-btn"
-                    className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] hover:border-[#E52521]/60 text-xs sm:text-sm font-bold text-[#09090B] dark:text-white transition-colors"
+                    className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] hover:border-[#DC2626]/60 text-xs sm:text-sm font-bold text-[#09090B] dark:text-white transition-colors"
                   >
-                    <Sparkles className="w-4 h-4 text-[#E52521]" />
+                    <Sparkles className="w-4 h-4 text-[#DC2626]" />
                     <span>{t('homeTrySampleBtn')}</span>
                   </button>
                 </div>
@@ -1267,16 +1553,18 @@ export function HomeHubView({
             </div>
           ) : (
             <div data-testid="home-files-list" className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {visibleFiles.map((file) => (
+              {recentFiles.map((file) => (
                 <FileRowCard
                   key={file.id}
                   file={file}
                   folderName={file.folderId ? folderNameById.get(file.folderId) || null : null}
-                  onOpenInReader={onOpenFileInReader}
-                  onToggleFavorite={onToggleFileFavorite}
+                  isFavorite={isFileFavorited(file)}
+                  onOpenInReader={handleOpenAnyFile}
+                  onToggleFavorite={handleToggleAnyFavorite}
                   onRenameRequest={openRenameModal}
                   onMoveToFolderRequest={(f) => setMovingFile(f)}
                   onDownloadFile={onDownloadFile}
+                  onShareFile={onShareFile}
                   onDeleteFile={onDeleteFile}
                   onProcessInTool={onProcessFileInTool}
                 />
@@ -1284,6 +1572,414 @@ export function HomeHubView({
             </div>
           )}
         </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 2 — التحميلات (Downloads): Studio Outputs & MIRVA/AhmedsPaper */}
+      {/* ================================================================= */}
+      {filterTab === 'downloads' && (
+        <div className="space-y-3">
+          {isNativeAndroid && (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-[#E5E7EB] dark:border-white/[0.08] bg-white dark:bg-[#0D0D0F] text-[11px] font-semibold text-[#52525B] dark:text-[#A1A1AA]">
+              <HardDrive className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+              <span dir="ltr" className="truncate">
+                /Download/MIRVA/AhmedsPaper/
+              </span>
+            </div>
+          )}
+
+          {mergedDownloadFiles.length === 0 ? (
+            <div
+              data-testid="home-downloads-empty"
+              className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-12 text-center flex flex-col items-center"
+            >
+              <div className="w-14 h-14 rounded-2xl bg-[#DC2626]/10 text-[#DC2626] flex items-center justify-center mb-4">
+                <Download className="w-6 h-6" />
+              </div>
+              <h2 className="text-base sm:text-lg font-extrabold text-[#09090B] dark:text-[#FFFFFF]">
+                {searchQuery.trim() ? t('homeNoResults') : t('homeDownloadsEmptyTitle')}
+              </h2>
+              <p className="mt-1.5 text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] max-w-md leading-relaxed">
+                {t('homeDownloadsEmptyDesc')}
+              </p>
+            </div>
+          ) : (
+            <div data-testid="home-downloads-list" className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {mergedDownloadFiles.map((file) => (
+                <DownloadOutputCard
+                  key={file.id}
+                  file={file}
+                  isFavorite={isFileFavorited(file)}
+                  onOpenInReader={handleOpenAnyFile}
+                  onDownloadFile={onDownloadFile}
+                  onShareFile={onShareFile}
+                  onToggleFavorite={handleToggleAnyFavorite}
+                  onRenameRequest={openRenameModal}
+                  onMoveToFolderRequest={(f) => setMovingFile(f)}
+                  onDeleteFile={onDeleteFile}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 3 — مكتبتي (My Library): Device Folder Discovery + Custom     */}
+      {/* ================================================================= */}
+      {filterTab === 'library' && (
+        <div className="space-y-4">
+          {/* Format Filter Pills: الكل | PDF | DOCX | PPTX */}
+          <div
+            data-testid="library-format-filters"
+            className="flex flex-wrap items-center gap-2"
+          >
+            {formatPills.map((pill) => {
+              const active = formatFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  data-testid={`library-format-pill-${pill.id}`}
+                  onClick={() => setFormatFilter(pill.id)}
+                  className={`h-8 px-3.5 rounded-full text-xs font-extrabold transition-colors select-none ${
+                    active
+                      ? pill.activeCls
+                      : 'border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D0D0F] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-white'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Non-blocking MIRVA Storage Permission Card on Android */}
+          {isNativeAndroid && !storagePermissionGranted && (
+            <div
+              data-testid="library-storage-permission-card"
+              className="ui-chrome rounded-2xl border border-[#DC2626]/35 bg-white dark:bg-[#111115] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <span className="w-10 h-10 rounded-xl bg-[#DC2626]/12 text-[#DC2626] flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-[#09090B] dark:text-white leading-snug">
+                    {t('homeLibraryStorageCardTitle')}
+                  </h3>
+                  <p className="mt-1 text-xs text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
+                    {t('homeLibraryStorageCardDesc')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="library-grant-storage-btn"
+                onClick={() => onRequestStoragePermission?.()}
+                className="shrink-0 min-h-[40px] px-4 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-extrabold transition-colors whitespace-nowrap"
+              >
+                {t('homeLibraryGrantAccessBtn')}
+              </button>
+            </div>
+          )}
+
+          {isInsideLibraryFolder ? (
+            /* Folder Drill-Down View (Custom Folder OR Discovered Device Folder) */
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 pb-1">
+                <button
+                  type="button"
+                  data-testid="folder-back-btn"
+                  onClick={() => {
+                    setActiveCustomFolderId(null);
+                    setActiveDeviceFolderPath(null);
+                    resetAncestorUiScrollTop(homeRootRef.current);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] text-xs font-bold text-[#09090B] dark:text-white hover:border-[#DC2626]/60 transition-colors"
+                >
+                  <BackIcon className="w-3.5 h-3.5 text-[#DC2626]" />
+                  <span>{t('homeFoldersBackAll')}</span>
+                </button>
+                <div className="min-w-0 text-end">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#09090B] dark:text-white truncate max-w-[200px]">
+                    <FolderOpen className="w-4 h-4 text-[#DC2626] shrink-0" />
+                    <span className="truncate">
+                      {activeCustomFolder?.name || activeDeviceFolder?.folderName}
+                    </span>
+                  </div>
+                  {activeDeviceFolder?.relativePath && (
+                    <p dir="ltr" className="text-[10px] text-[#71717A] truncate max-w-[220px]">
+                      {activeDeviceFolder.relativePath}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {activeFolderDrillFiles.length === 0 ? (
+                <div
+                  data-testid="home-files-empty"
+                  className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-10 text-center flex flex-col items-center"
+                >
+                  <Folder className="w-8 h-8 text-[#DC2626] mb-3" />
+                  <p className="text-sm font-bold text-[#09090B] dark:text-white">
+                    {formatFilter !== 'all'
+                      ? t('homeLibraryNoFormatFiles')
+                      : t('homeFoldersEmptyFolder')}
+                  </p>
+                </div>
+              ) : (
+                <div data-testid="home-files-list" className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {activeFolderDrillFiles.map((file) => (
+                    <FileRowCard
+                      key={file.id}
+                      file={file}
+                      folderName={activeCustomFolder?.name || activeDeviceFolder?.folderName || null}
+                      isFavorite={isFileFavorited(file)}
+                      onOpenInReader={handleOpenAnyFile}
+                      onToggleFavorite={handleToggleAnyFavorite}
+                      onRenameRequest={openRenameModal}
+                      onMoveToFolderRequest={(f) => setMovingFile(f)}
+                      onDownloadFile={onDownloadFile}
+                      onShareFile={onShareFile}
+                      onDeleteFile={onDeleteFile}
+                      onProcessInTool={onProcessFileInTool}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Folders Overview: Custom Folders pinned at top + Real Discovered Device Folders */
+            <div className="space-y-5">
+              {/* Pinned Custom Folders Section */}
+              {filteredCustomFolders.length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-extrabold text-[#52525B] dark:text-[#A1A1AA] uppercase tracking-wide">
+                    {t('homeLibraryCustomFoldersLabel')}
+                  </h3>
+                  <div
+                    data-testid="home-folders-grid"
+                    className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"
+                  >
+                    {filteredCustomFolders.map((folder) => {
+                      const stats = customFolderStatsById.get(folder.id) || {
+                        total: 0,
+                        pdf: 0,
+                        docx: 0,
+                        pptx: 0,
+                      };
+                      return (
+                        <div
+                          key={folder.id}
+                          data-testid={`folder-card-${folder.id}`}
+                          className="ui-chrome group relative rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] hover:border-[#DC2626]/60 transition-colors flex flex-col"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveCustomFolderId(folder.id);
+                              setActiveDeviceFolderPath(null);
+                              resetAncestorUiScrollTop(homeRootRef.current);
+                            }}
+                            data-testid={`open-folder-${folder.id}`}
+                            className="w-full p-4 text-start flex flex-col items-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626] rounded-2xl"
+                          >
+                            <span className="w-10 h-10 rounded-xl bg-[#DC2626]/10 text-[#DC2626] flex items-center justify-center mb-3 group-hover:bg-[#DC2626] group-hover:text-white transition-colors">
+                              <FolderOpen className="w-5 h-5" />
+                            </span>
+                            <span className="text-sm font-extrabold text-[#09090B] dark:text-white truncate w-full">
+                              {folder.name}
+                            </span>
+                            <span className="mt-1 text-[11px] text-[#52525B] dark:text-[#A1A1AA] tabular-nums">
+                              {stats.total} {t('filesWord')}
+                            </span>
+                            <FormatCountPills
+                              pdfCount={stats.pdf}
+                              docxCount={stats.docx}
+                              pptxCount={stats.pptx}
+                            />
+                          </button>
+
+                          <div
+                            className={`absolute top-2.5 ${
+                              isRtl ? 'left-2.5' : 'right-2.5'
+                            } flex items-center gap-1`}
+                          >
+                            <button
+                              type="button"
+                              data-testid={`rename-folder-btn-${folder.id}`}
+                              aria-label={`${t('homeFoldersRenameTitle')} ${folder.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setFolderNameInput(folder.name);
+                                setFolderModalMode({ type: 'rename', folder });
+                              }}
+                              className="w-7 h-7 rounded-lg text-[#71717A] hover:text-[#09090B] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center justify-center transition-colors"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`delete-folder-btn-${folder.id}`}
+                              aria-label={`${t('homeFileMenuDelete')} ${folder.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteFolder?.(folder.id);
+                              }}
+                              className="w-7 h-7 rounded-lg text-[#71717A] hover:text-[#DC2626] hover:bg-[#DC2626]/10 inline-flex items-center justify-center transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Real Discovered Android Device Folders */}
+              {isScanningDevice && filteredDeviceFolders.length === 0 ? (
+                <div className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-10 flex items-center justify-center gap-3 text-xs font-bold text-[#52525B] dark:text-[#A1A1AA]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#DC2626]" />
+                  <span>{t('homeLibraryScanningLabel')}</span>
+                </div>
+              ) : filteredDeviceFolders.length > 0 ? (
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-extrabold text-[#52525B] dark:text-[#A1A1AA] uppercase tracking-wide">
+                    {t('homeLibraryDeviceFoldersLabel')}
+                  </h3>
+                  <div
+                    data-testid="device-folders-grid"
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+                  >
+                    {filteredDeviceFolders.map((df) => {
+                      const pdfCount = Number(df.counts?.pdf) || 0;
+                      const docxCount =
+                        (Number(df.counts?.docx) || 0) + (Number(df.counts?.doc) || 0);
+                      const pptxCount =
+                        (Number(df.counts?.pptx) || 0) + (Number(df.counts?.ppt) || 0);
+                      return (
+                        <button
+                          key={df.folderPath}
+                          type="button"
+                          data-testid={`device-folder-card-${df.folderName}`}
+                          onClick={() => {
+                            setActiveDeviceFolderPath(df.folderPath);
+                            setActiveCustomFolderId(null);
+                            resetAncestorUiScrollTop(homeRootRef.current);
+                          }}
+                          className="ui-chrome group text-start rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] hover:border-[#DC2626]/60 p-4 transition-colors flex flex-col items-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
+                        >
+                          <div className="w-full flex items-center justify-between gap-2 mb-2.5">
+                            <span className="w-10 h-10 rounded-xl bg-[#DC2626]/10 text-[#DC2626] flex items-center justify-center group-hover:bg-[#DC2626] group-hover:text-white transition-colors shrink-0">
+                              <Folder className="w-5 h-5" />
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] font-black text-[#09090B] dark:text-white tabular-nums">
+                              {df.total} {t('filesWord')}
+                            </span>
+                          </div>
+                          <span className="text-sm font-extrabold text-[#09090B] dark:text-white truncate w-full">
+                            {df.folderName}
+                          </span>
+                          <span
+                            dir="ltr"
+                            title={df.relativePath}
+                            className="mt-0.5 text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate w-full"
+                          >
+                            {df.relativePath}
+                          </span>
+                          <FormatCountPills
+                            pdfCount={pdfCount}
+                            docxCount={docxCount}
+                            pptxCount={pptxCount}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                filteredCustomFolders.length === 0 && (
+                  <div
+                    data-testid="home-folders-empty"
+                    className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-12 text-center flex flex-col items-center"
+                  >
+                    <div className="w-14 h-14 rounded-2xl bg-[#DC2626]/10 text-[#DC2626] flex items-center justify-center mb-4">
+                      <FolderPlus className="w-6 h-6" />
+                    </div>
+                    <h2 className="text-base sm:text-lg font-extrabold text-[#09090B] dark:text-[#FFFFFF]">
+                      {formatFilter !== 'all'
+                        ? t('homeLibraryNoFormatFiles')
+                        : t('homeFoldersEmptyTitle')}
+                    </h2>
+                    <p className="mt-1.5 text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] max-w-md leading-relaxed">
+                      {t('homeFoldersEmptyDesc')}
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="folders-empty-create-btn"
+                      onClick={() => {
+                        setFolderNameInput('');
+                        setFolderModalMode({ type: 'create' });
+                      }}
+                      className="mt-5 min-h-[42px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs sm:text-sm font-bold transition-colors"
+                    >
+                      <FolderPlus className="w-4 h-4" />
+                      <span>{t('homeFoldersCreateTitle')}</span>
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 4 — المفضلة (Favorites): Unified Starred Documents            */}
+      {/* ================================================================= */}
+      {filterTab === 'favorites' && (
+        unifiedFavorites.length === 0 ? (
+          <div
+            data-testid="home-files-empty"
+            className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-12 text-center flex flex-col items-center"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-[#DC2626]/10 text-[#DC2626] flex items-center justify-center mb-4">
+              <Star className="w-6 h-6" />
+            </div>
+            <h2 className="text-base sm:text-lg font-extrabold text-[#09090B] dark:text-[#FFFFFF]">
+              {searchQuery.trim() ? t('homeNoResults') : t('homeEmptyFavTitle')}
+            </h2>
+            <p className="mt-1.5 text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] max-w-md leading-relaxed">
+              {t('homeEmptyFavDesc')}
+            </p>
+          </div>
+        ) : (
+          <div data-testid="home-favorites-list" className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {unifiedFavorites.map((file) => (
+              <FileRowCard
+                key={file.id}
+                file={file}
+                folderName={
+                  file.folderId
+                    ? folderNameById.get(file.folderId) || null
+                    : file.folderName || null
+                }
+                isFavorite
+                onOpenInReader={handleOpenAnyFile}
+                onToggleFavorite={handleToggleAnyFavorite}
+                onRenameRequest={openRenameModal}
+                onMoveToFolderRequest={(f) => setMovingFile(f)}
+                onDownloadFile={onDownloadFile}
+                onShareFile={onShareFile}
+                onDeleteFile={onDeleteFile}
+                onProcessInTool={onProcessFileInTool}
+              />
+            ))}
+          </div>
+        )
       )}
 
       {/* Clean Rename File Modal */}
@@ -1325,7 +2021,7 @@ export function HomeHubView({
               placeholder={t('homeRenamePlaceholder')}
               autoFocus
               data-testid="rename-file-input"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#0D0D0F] text-sm text-[#09090B] dark:text-white focus:outline-none focus:border-[#E52521]"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#0D0D0F] text-sm text-[#09090B] dark:text-white focus:outline-none focus:border-[#DC2626]"
             />
 
             <div className="flex items-center justify-end gap-2">
@@ -1339,7 +2035,7 @@ export function HomeHubView({
               <button
                 type="submit"
                 data-testid="rename-file-save-btn"
-                className="px-4 py-2 rounded-xl bg-[#E52521] hover:bg-[#C81E1A] text-white text-xs font-bold"
+                className="px-4 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold"
               >
                 {t('save')}
               </button>
@@ -1389,7 +2085,7 @@ export function HomeHubView({
               placeholder={t('homeFoldersNamePlaceholder')}
               autoFocus
               data-testid="folder-name-input"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#0D0D0F] text-sm text-[#09090B] dark:text-white focus:outline-none focus:border-[#E52521]"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#0D0D0F] text-sm text-[#09090B] dark:text-white focus:outline-none focus:border-[#DC2626]"
             />
 
             <div className="flex items-center justify-end gap-2">
@@ -1404,7 +2100,7 @@ export function HomeHubView({
                 type="submit"
                 disabled={!folderNameInput.trim()}
                 data-testid="folder-save-btn"
-                className="px-4 py-2 rounded-xl bg-[#E52521] hover:bg-[#C81E1A] disabled:opacity-45 text-white text-xs font-bold"
+                className="px-4 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-45 text-white text-xs font-bold"
               >
                 {folderModalMode.type === 'create' ? t('homeFoldersCreateConfirm') : t('save')}
               </button>
@@ -1461,8 +2157,8 @@ export function HomeHubView({
                 }}
                 className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors ${
                   !movingFile.folderId
-                    ? 'border-[#E52521] bg-[#E52521]/10 text-[#E52521]'
-                    : 'border-[#E5E7EB] dark:border-[#222226] text-[#52525B] dark:text-[#A1A1AA] hover:border-[#E52521]/50'
+                    ? 'border-[#DC2626] bg-[#DC2626]/10 text-[#DC2626]'
+                    : 'border-[#E5E7EB] dark:border-[#222226] text-[#52525B] dark:text-[#A1A1AA] hover:border-[#DC2626]/50'
                 }`}
               >
                 <span>{t('homeFolderNoneOption')}</span>
@@ -1482,12 +2178,12 @@ export function HomeHubView({
                     }}
                     className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors ${
                       selected
-                        ? 'border-[#E52521] bg-[#E52521]/10 text-[#E52521]'
-                        : 'border-[#E5E7EB] dark:border-[#222226] text-[#09090B] dark:text-white hover:border-[#E52521]/50'
+                        ? 'border-[#DC2626] bg-[#DC2626]/10 text-[#DC2626]'
+                        : 'border-[#E5E7EB] dark:border-[#222226] text-[#09090B] dark:text-white hover:border-[#DC2626]/50'
                     }`}
                   >
                     <span className="inline-flex items-center gap-2 truncate">
-                      <Folder className="w-4 h-4 text-[#E52521] shrink-0" />
+                      <Folder className="w-4 h-4 text-[#DC2626] shrink-0" />
                       <span className="truncate">{folder.name}</span>
                     </span>
                     {selected && <Check className="w-4 h-4 shrink-0" />}
@@ -1500,11 +2196,11 @@ export function HomeHubView({
               type="button"
               onClick={() => {
                 setMovingFile(null);
-                setFilterTab('folders');
+                setFilterTab('library');
                 setFolderNameInput('');
                 setFolderModalMode({ type: 'create' });
               }}
-              className="w-full min-h-[38px] rounded-xl border border-dashed border-[#E52521]/50 text-[#E52521] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#E52521]/5 transition-colors"
+              className="w-full min-h-[38px] rounded-xl border border-dashed border-[#DC2626]/50 text-[#DC2626] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#DC2626]/5 transition-colors"
             >
               <FolderPlus className="w-4 h-4" />
               <span>{t('homeFoldersCreateTitle')}</span>

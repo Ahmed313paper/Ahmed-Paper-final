@@ -25,6 +25,8 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
@@ -33,6 +35,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -41,17 +44,30 @@ import java.util.zip.ZipFile
 
 /**
  * MIRVA — Ahmed's Paper Native Capacitor Plugin (`AhmedPaperNative`).
- * Provides offline-first native Android document intake, device library scanning,
- * persistent Download/MIRVA/AhmedsPaper output saving, FileProvider sharing,
+ * Provides offline-first native Android document intake (cold start + warm resume),
+ * storage permission management, device library scanning, persistent
+ * Download/MIRVA/AhmedsPaper output saving, FileProvider sharing,
  * APK self-update installation, and single-pulse debounced haptics.
  */
-@CapacitorPlugin(name = "AhmedPaperNative")
+@CapacitorPlugin(
+    name = "AhmedPaperNative",
+    permissions = [
+        Permission(
+            alias = "storage",
+            strings = [
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ]
+        )
+    ]
+)
 class AhmedPaperPlugin : Plugin() {
 
     private val ioExecutor: ExecutorService = Executors.newCachedThreadPool()
     private val lastVibrateElapsedMs = AtomicLong(0L)
 
     data class PendingIntentItem(
+        val docId: String,
         val uri: Uri,
         val declaredMimeType: String?
     )
@@ -60,6 +76,27 @@ class AhmedPaperPlugin : Plugin() {
         val mimeType: String,
         val extension: String
     )
+
+    private data class ResolvedIncomingPayload(
+        val docId: String,
+        val file: File,
+        val webUrl: String,
+        val mimeType: String,
+        val size: Long
+    ) {
+        fun toJSObject(remainingCount: Int): JSObject {
+            return JSObject().apply {
+                put("hasDocument", true)
+                put("docId", docId)
+                put("path", file.absolutePath)
+                put("webUrl", webUrl)
+                put("name", file.name)
+                put("mimeType", mimeType)
+                put("size", size)
+                put("remainingCount", remainingCount)
+            }
+        }
+    }
 
     private data class ScannedFileEntry(
         val name: String,
@@ -80,6 +117,7 @@ class AhmedPaperPlugin : Plugin() {
         private const val MAX_SCAN_DEPTH = 8
         private const val MAX_REDIRECTS = 5
         private const val OUTPUT_RELATIVE_ROOT = "MIRVA/AhmedsPaper"
+        private const val EVENT_INCOMING_DOCUMENT = "mirva:incomingDocument"
 
         private val SUPPORTED_EXTENSIONS = setOf("pdf", "docx", "doc", "pptx", "ppt")
         private val EXCLUDED_DIR_NAMES = setOf(
@@ -94,34 +132,38 @@ class AhmedPaperPlugin : Plugin() {
         )
 
         private val pendingQueue = ConcurrentLinkedQueue<PendingIntentItem>()
+        private val pendingResolvedQueue = ConcurrentLinkedQueue<ResolvedIncomingPayload>()
 
-        fun enqueueIncomingIntent(intent: Intent?): Int {
-            if (intent == null) return 0
-            val action = intent.action ?: return 0
+        fun enqueueIncomingIntent(intent: Intent?): List<PendingIntentItem> {
+            if (intent == null) return emptyList()
+            val action = intent.action ?: return emptyList()
             val declaredMime = intent.type
-            var added = 0
+            val added = ArrayList<PendingIntentItem>()
 
             when (action) {
                 Intent.ACTION_VIEW -> {
                     val uri = intent.data
                     if (uri != null) {
-                        pendingQueue.add(PendingIntentItem(uri, declaredMime))
-                        added++
+                        val item = PendingIntentItem(UUID.randomUUID().toString(), uri, declaredMime)
+                        pendingQueue.add(item)
+                        added.add(item)
                     }
                 }
                 Intent.ACTION_SEND -> {
                     val uri = getParcelableUriExtra(intent, Intent.EXTRA_STREAM) ?: intent.data
                     if (uri != null) {
-                        pendingQueue.add(PendingIntentItem(uri, declaredMime))
-                        added++
+                        val item = PendingIntentItem(UUID.randomUUID().toString(), uri, declaredMime)
+                        pendingQueue.add(item)
+                        added.add(item)
                     }
                 }
                 Intent.ACTION_SEND_MULTIPLE -> {
                     val uris = getParcelableUriListExtra(intent, Intent.EXTRA_STREAM)
                     if (!uris.isNullOrEmpty()) {
                         for (uri in uris) {
-                            pendingQueue.add(PendingIntentItem(uri, declaredMime))
-                            added++
+                            val item = PendingIntentItem(UUID.randomUUID().toString(), uri, declaredMime)
+                            pendingQueue.add(item)
+                            added.add(item)
                         }
                     }
                 }
@@ -153,24 +195,48 @@ class AhmedPaperPlugin : Plugin() {
         ioExecutor.shutdownNow()
     }
 
-    fun notifyIncomingDocumentReady(queuedCount: Int) {
-        val payload = JSObject().apply {
-            put("queuedCount", queuedCount)
+    /**
+     * Resolves warm-resume ACTION_VIEW / ACTION_SEND / ACTION_SEND_MULTIPLE intents on an IO thread,
+     * queues the resolved payloads for getLaunchIntentDocument(), and notifies JS immediately via
+     * `mirva:incomingDocument`.
+     */
+    fun dispatchWarmIncomingDocuments(items: List<PendingIntentItem>) {
+        if (items.isEmpty()) return
+        ioExecutor.execute {
+            for (item in items) {
+                try {
+                    // Remove raw URI entry if still queued so it isn't copied twice
+                    pendingQueue.remove(item)
+                    val resolved = resolvePendingItem(item)
+                    pendingResolvedQueue.add(resolved)
+                    val remaining = pendingResolvedQueue.size + pendingQueue.size
+                    notifyListeners(EVENT_INCOMING_DOCUMENT, resolved.toJSObject(remaining), true)
+                } catch (_: Exception) {
+                    // Leave recoverable error handling to next poll if needed
+                }
+            }
         }
-        notifyListeners("incomingDocument", payload, true)
     }
 
     /**
-     * Consumes the next incoming content:// or file:// document intent, copies it on an IO thread
-     * into local cache, detects true document type via magic bytes (PDF / DOCX / PPTX / DOC / PPT / Image),
-     * and returns { path, webUrl, name, mimeType, size }.
+     * Consumes the next incoming content:// or file:// document intent (either pre-resolved from
+     * warm resume or freshly copied on an IO thread for cold start), detects true document type via
+     * magic bytes (PDF / DOCX / PPTX / DOC / PPT / Image), and returns { docId, path, webUrl, name, mimeType, size }.
      */
     @PluginMethod
     fun getLaunchIntentDocument(call: PluginCall) {
+        val preResolved = pendingResolvedQueue.poll()
+        if (preResolved != null) {
+            val remaining = pendingResolvedQueue.size + pendingQueue.size
+            call.resolve(preResolved.toJSObject(remaining))
+            return
+        }
+
         val item = pendingQueue.poll()
         if (item == null) {
             val empty = JSObject().apply {
                 put("hasDocument", false)
+                put("docId", JSONObject.NULL)
                 put("path", JSONObject.NULL)
                 put("webUrl", JSONObject.NULL)
                 put("name", JSONObject.NULL)
@@ -184,21 +250,97 @@ class AhmedPaperPlugin : Plugin() {
 
         ioExecutor.execute {
             try {
-                val copied = copyIncomingUriToCache(item.uri, item.declaredMimeType)
-                val result = JSObject().apply {
-                    put("hasDocument", true)
-                    put("path", copied.absolutePath)
-                    put("webUrl", toCapacitorWebUrl(copied))
-                    put("name", copied.name)
-                    put("mimeType", detectDocumentMeta(copied, copied.name, item.declaredMimeType).mimeType)
-                    put("size", copied.length())
-                    put("remainingCount", pendingQueue.size)
-                }
-                call.resolve(result)
+                val resolved = resolvePendingItem(item)
+                val remaining = pendingResolvedQueue.size + pendingQueue.size
+                call.resolve(resolved.toJSObject(remaining))
             } catch (e: Exception) {
                 call.reject("Failed to read incoming document: ${e.message}", e)
             }
         }
+    }
+
+    /**
+     * Checks whether storage permission is granted:
+     * - Android 11+ (API 30+): Environment.isExternalStorageManager()
+     * - Android 10 and below (API <= 29): READ_EXTERNAL_STORAGE
+     */
+    @PluginMethod
+    fun checkStoragePermission(call: PluginCall) {
+        val res = JSObject().apply {
+            put("granted", hasFullStorageAccess())
+            put("sdkInt", Build.VERSION.SDK_INT)
+        }
+        call.resolve(res)
+    }
+
+    /**
+     * Alias for backwards compatibility with Stage 1 checks.
+     */
+    @PluginMethod
+    fun checkStorageAccess(call: PluginCall) {
+        checkStoragePermission(call)
+    }
+
+    /**
+     * Requests storage permission:
+     * - Android 11+ (API 30+): opens Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
+     *   for package:${context.packageName} (with fallback to ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).
+     * - Android 10 and below (API <= 29): requests runtime READ/WRITE_EXTERNAL_STORAGE permission.
+     */
+    @PluginMethod
+    fun requestStoragePermission(call: PluginCall) {
+        if (hasFullStorageAccess()) {
+            call.resolve(JSObject().apply {
+                put("granted", true)
+                put("openedSettings", false)
+            })
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity.runOnUiThread {
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                    activity.startActivity(intent)
+                    call.resolve(JSObject().apply {
+                        put("granted", false)
+                        put("openedSettings", true)
+                    })
+                } catch (_: Exception) {
+                    try {
+                        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                        activity.startActivity(fallback)
+                        call.resolve(JSObject().apply {
+                            put("granted", false)
+                            put("openedSettings", true)
+                        })
+                    } catch (ex: Exception) {
+                        call.reject("Unable to open All Files Access settings: ${ex.message}", ex)
+                    }
+                }
+            }
+        } else {
+            requestPermissionForAlias("storage", call, "storagePermissionCallback")
+        }
+    }
+
+    @PermissionCallback
+    private fun storagePermissionCallback(call: PluginCall) {
+        call.resolve(JSObject().apply {
+            put("granted", hasFullStorageAccess())
+            put("openedSettings", false)
+        })
+    }
+
+    /**
+     * Alias for backwards compatibility with Stage 1 callers.
+     */
+    @PluginMethod
+    fun requestStorageAccess(call: PluginCall) {
+        requestStoragePermission(call)
     }
 
     /**
@@ -290,6 +432,52 @@ class AhmedPaperPlugin : Plugin() {
     }
 
     /**
+     * Lists documents saved in /storage/emulated/0/Download/MIRVA/AhmedsPaper/ for the Downloads tab.
+     */
+    @PluginMethod
+    fun listMirvaDownloads(call: PluginCall) {
+        ioExecutor.execute {
+            try {
+                val downloadsDir =
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val mirvaDir = File(downloadsDir, OUTPUT_RELATIVE_ROOT)
+                val rootCanonical = try {
+                    Environment.getExternalStorageDirectory().canonicalPath
+                } catch (_: Exception) {
+                    Environment.getExternalStorageDirectory().absolutePath
+                }
+
+                val entries = ArrayList<ScannedFileEntry>()
+                val counts = mutableMapOf("pdf" to 0, "docx" to 0, "doc" to 0, "pptx" to 0, "ppt" to 0)
+                if (mirvaDir.exists() && mirvaDir.isDirectory) {
+                    scanDirectoryRecursive(
+                        dir = mirvaDir,
+                        rootPath = rootCanonical,
+                        depth = 0,
+                        visitedDirs = HashSet(),
+                        outFiles = entries,
+                        totalCounts = counts
+                    )
+                }
+                entries.sortByDescending { it.lastModified }
+
+                val filesArray = JSArray()
+                for (entry in entries) {
+                    filesArray.put(entry.toJSObject())
+                }
+                call.resolve(JSObject().apply {
+                    put("folderPath", mirvaDir.absolutePath)
+                    put("totalFiles", entries.size)
+                    put("counts", mapToJSObject(counts))
+                    put("files", filesArray)
+                })
+            } catch (e: Exception) {
+                call.reject("Failed to list MIRVA downloads: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
      * Writes studio outputs (split, merge, crop, lock, converted files, scanned PDFs)
      * into /storage/emulated/0/Download/MIRVA/AhmedsPaper/<subFolder> and triggers MediaScanner.
      */
@@ -375,6 +563,81 @@ class AhmedPaperPlugin : Plugin() {
                 call.resolve(result)
             } catch (e: Exception) {
                 call.reject("Failed to save output document: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Renames a real device document on shared storage and notifies MediaScanner.
+     */
+    @PluginMethod
+    fun renameNativeFile(call: PluginCall) {
+        val rawPath = call.getString("path")
+        val rawNewName = call.getString("newName")
+        if (rawPath.isNullOrBlank() || rawNewName.isNullOrBlank()) {
+            call.reject("Missing path or newName")
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                val srcFile = File(rawPath.removePrefix("file://"))
+                if (!srcFile.exists() || !srcFile.isFile) {
+                    call.reject("File not found: $rawPath")
+                    return@execute
+                }
+                val parent = srcFile.parentFile ?: throw IllegalStateException("Missing parent directory")
+                val origExt = srcFile.extension.lowercase(Locale.ROOT)
+                val safeNew = ensureExtension(sanitizeFileName(rawNewName), origExt)
+                val destFile = resolveUniqueFile(parent, safeNew)
+                val renamed = srcFile.renameTo(destFile)
+                if (!renamed) {
+                    call.reject("Unable to rename file")
+                    return@execute
+                }
+                val mime = mimeTypeFromExtension(destFile.extension.lowercase(Locale.ROOT))
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(srcFile.absolutePath, destFile.absolutePath),
+                    arrayOf(mime, mime),
+                    null
+                )
+                call.resolve(JSObject().apply {
+                    put("renamed", true)
+                    put("path", destFile.absolutePath)
+                    put("webUrl", toCapacitorWebUrl(destFile))
+                    put("name", destFile.name)
+                })
+            } catch (e: Exception) {
+                call.reject("Failed to rename file: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Deletes a real device document on shared storage and updates MediaScanner.
+     */
+    @PluginMethod
+    fun deleteNativeFile(call: PluginCall) {
+        val rawPath = call.getString("path")
+        if (rawPath.isNullOrBlank()) {
+            call.reject("Missing path")
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                val target = File(rawPath.removePrefix("file://"))
+                val deleted = if (target.exists() && target.isFile) target.delete() else false
+                if (deleted) {
+                    MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+                }
+                call.resolve(JSObject().apply {
+                    put("deleted", deleted)
+                    put("path", target.absolutePath)
+                })
+            } catch (e: Exception) {
+                call.reject("Failed to delete file: ${e.message}", e)
             }
         }
     }
@@ -585,56 +848,6 @@ class AhmedPaperPlugin : Plugin() {
     }
 
     /**
-     * Checks whether all-files storage permission is currently granted.
-     */
-    @PluginMethod
-    fun checkStorageAccess(call: PluginCall) {
-        val res = JSObject().apply {
-            put("granted", hasFullStorageAccess())
-            put("sdkInt", Build.VERSION.SDK_INT)
-        }
-        call.resolve(res)
-    }
-
-    /**
-     * Opens system All Files Access settings on Android 11+ when MANAGE_EXTERNAL_STORAGE is needed.
-     */
-    @PluginMethod
-    fun requestStorageAccess(call: PluginCall) {
-        if (hasFullStorageAccess()) {
-            call.resolve(JSObject().apply { put("granted", true) })
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            activity.runOnUiThread {
-                try {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:${context.packageName}")
-                    )
-                    activity.startActivity(intent)
-                    call.resolve(JSObject().apply {
-                        put("granted", false)
-                        put("openedSettings", true)
-                    })
-                } catch (_: Exception) {
-                    val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                    activity.startActivity(fallback)
-                    call.resolve(JSObject().apply {
-                        put("granted", false)
-                        put("openedSettings", true)
-                    })
-                }
-            }
-        } else {
-            call.resolve(JSObject().apply {
-                put("granted", hasFullStorageAccess())
-                put("openedSettings", false)
-            })
-        }
-    }
-
-    /**
      * Cleanly exits or minimizes the native Android activity after JS confirms back-to-exit.
      */
     @PluginMethod
@@ -648,6 +861,18 @@ class AhmedPaperPlugin : Plugin() {
     // -------------------------------------------------------------------------
     // Internal Helpers
     // -------------------------------------------------------------------------
+
+    private fun resolvePendingItem(item: PendingIntentItem): ResolvedIncomingPayload {
+        val copied = copyIncomingUriToCache(item.uri, item.declaredMimeType)
+        val meta = detectDocumentMeta(copied, copied.name, item.declaredMimeType)
+        return ResolvedIncomingPayload(
+            docId = item.docId,
+            file = copied,
+            webUrl = toCapacitorWebUrl(copied),
+            mimeType = meta.mimeType,
+            size = copied.length()
+        )
+    }
 
     private fun copyIncomingUriToCache(uri: Uri, declaredMime: String?): File {
         val resolver = context.contentResolver

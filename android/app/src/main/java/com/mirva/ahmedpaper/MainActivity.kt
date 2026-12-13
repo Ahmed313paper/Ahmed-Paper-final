@@ -15,6 +15,7 @@ import com.getcapacitor.BridgeActivity
 class MainActivity : BridgeActivity() {
 
     private var lastHandledIntentHash: Int = 0
+    private var hasCompletedOnCreate: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(AhmedPaperPlugin::class.java)
@@ -22,13 +23,26 @@ class MainActivity : BridgeActivity() {
 
         configureWebViewHaptics()
         registerNativeBackHandler()
-        forwardIncomingIntent(intent)
+        forwardIncomingIntent(intent, isWarmResume = false)
+        hasCompletedOnCreate = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (hasCompletedOnCreate) {
+            bridge?.webView?.post {
+                bridge?.webView?.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('mirva:appResume'));",
+                    null
+                )
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        forwardIncomingIntent(intent)
+        forwardIncomingIntent(intent, isWarmResume = hasCompletedOnCreate)
     }
 
     private fun configureWebViewHaptics() {
@@ -58,7 +72,7 @@ class MainActivity : BridgeActivity() {
         })
     }
 
-    private fun forwardIncomingIntent(incomingIntent: Intent?) {
+    private fun forwardIncomingIntent(incomingIntent: Intent?, isWarmResume: Boolean) {
         if (incomingIntent == null) return
         val action = incomingIntent.action ?: return
         if (
@@ -75,11 +89,11 @@ class MainActivity : BridgeActivity() {
         }
         lastHandledIntentHash = intentHash
 
-        val queuedCount = AhmedPaperPlugin.enqueueIncomingIntent(incomingIntent)
-        if (queuedCount > 0) {
+        val queuedItems = AhmedPaperPlugin.enqueueIncomingIntent(incomingIntent)
+        if (queuedItems.isNotEmpty() && isWarmResume) {
             val pluginHandle = bridge?.getPlugin("AhmedPaperNative")
             val pluginInstance = pluginHandle?.instance as? AhmedPaperPlugin
-            pluginInstance?.notifyIncomingDocumentReady(queuedCount)
+            pluginInstance?.dispatchWarmIncomingDocuments(queuedItems)
         }
     }
 }

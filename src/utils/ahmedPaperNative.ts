@@ -1,0 +1,469 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { PluginListenerHandle } from '@capacitor/core';
+
+export interface NativeIncomingDocument {
+  hasDocument: boolean;
+  docId?: string | null;
+  path: string | null;
+  webUrl: string | null;
+  name: string | null;
+  mimeType: string | null;
+  size: number;
+  remainingCount?: number;
+}
+
+export interface StoragePermissionResult {
+  granted: boolean;
+  openedSettings?: boolean;
+  sdkInt?: number;
+}
+
+export interface NativeFormatCounts {
+  pdf: number;
+  docx: number;
+  doc: number;
+  pptx: number;
+  ppt: number;
+}
+
+export interface NativeScannedFile {
+  name: string;
+  path: string;
+  webUrl: string;
+  extension: 'pdf' | 'docx' | 'doc' | 'pptx' | 'ppt' | string;
+  mimeType: string;
+  size: number;
+  lastModified: number;
+  folderName: string;
+  folderPath: string;
+  relativeFolder: string;
+}
+
+export interface NativeDeviceFolder {
+  folderPath: string;
+  folderName: string;
+  relativePath: string;
+  total: number;
+  counts: NativeFormatCounts;
+  files: NativeScannedFile[];
+}
+
+export interface DeviceDocumentsScanResult {
+  totalFiles: number;
+  counts: NativeFormatCounts;
+  folders: NativeDeviceFolder[];
+  files: NativeScannedFile[];
+  hasAllFilesAccess: boolean;
+}
+
+export interface MirvaDownloadsResult {
+  folderPath: string;
+  totalFiles: number;
+  counts: NativeFormatCounts;
+  files: NativeScannedFile[];
+}
+
+export interface SaveOutputDocumentOptions {
+  base64OrTempPath: string;
+  fileName: string;
+  subFolder?: string;
+}
+
+export interface SaveOutputDocumentResult {
+  path: string;
+  webUrl: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  folder: string;
+}
+
+export interface ShareNativeFileResult {
+  shared: boolean;
+  path: string;
+  mimeType: string;
+}
+
+export interface VibratePulseResult {
+  vibrated: boolean;
+  throttled?: boolean;
+  durationMs?: number;
+}
+
+interface AhmedPaperNativePlugin {
+  getLaunchIntentDocument(): Promise<NativeIncomingDocument>;
+  checkStoragePermission(): Promise<StoragePermissionResult>;
+  requestStoragePermission(): Promise<StoragePermissionResult>;
+  scanDeviceDocuments(): Promise<DeviceDocumentsScanResult>;
+  listMirvaDownloads(): Promise<MirvaDownloadsResult>;
+  saveOutputDocument(options: SaveOutputDocumentOptions): Promise<SaveOutputDocumentResult>;
+  renameNativeFile(options: {
+    path: string;
+    newName: string;
+  }): Promise<{ renamed: boolean; path: string; webUrl: string; name: string }>;
+  deleteNativeFile(options: { path: string }): Promise<{ deleted: boolean; path: string }>;
+  shareFile(options: {
+    path: string;
+    mimeType?: string;
+    title?: string;
+  }): Promise<ShareNativeFileResult>;
+  downloadAndInstallApk(options: {
+    url: string;
+    version?: string;
+  }): Promise<{
+    started: boolean;
+    needsInstallPermission?: boolean;
+    path?: string;
+    version?: string;
+    size?: number;
+  }>;
+  vibrateOnce(): Promise<VibratePulseResult>;
+  exitApp(): Promise<{ exited: boolean }>;
+  addListener(
+    eventName: 'mirva:incomingDocument',
+    listenerFunc: (doc: NativeIncomingDocument) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'apkDownloadProgress',
+    listenerFunc: (progress: { downloadedBytes: number; totalBytes: number; progress: number }) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+const AhmedPaperNative = registerPlugin<AhmedPaperNativePlugin>('AhmedPaperNative');
+
+const EMPTY_COUNTS: NativeFormatCounts = {
+  pdf: 0,
+  docx: 0,
+  doc: 0,
+  pptx: 0,
+  ppt: 0,
+};
+
+const EMPTY_SCAN: DeviceDocumentsScanResult = {
+  totalFiles: 0,
+  counts: { ...EMPTY_COUNTS },
+  folders: [],
+  files: [],
+  hasAllFilesAccess: false,
+};
+
+/**
+ * Returns true strictly when running inside the Capacitor native Android APK shell.
+ */
+export function isNativeAndroid(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Encodes a Uint8Array / ArrayBuffer cleanly into Base64 in chunked blocks
+ * so large PDFs/presentations never overflow call-stack argument limits.
+ */
+export function uint8ArrayToBase64(bytes: Uint8Array | ArrayBuffer): string {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < arr.length; i += chunkSize) {
+    const slice = arr.subarray(i, Math.min(i + chunkSize, arr.length));
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(''));
+}
+
+/**
+ * Consumes the next incoming ACTION_VIEW / ACTION_SEND / ACTION_SEND_MULTIPLE document
+ * staged by AhmedPaperPlugin.kt.
+ */
+export async function getLaunchIntentDocument(): Promise<NativeIncomingDocument | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    const res = await AhmedPaperNative.getLaunchIntentDocument();
+    if (!res || !res.hasDocument || !res.webUrl) return null;
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Subscribes to warm-start incoming documents dispatched via `mirva:incomingDocument`.
+ * Returns a clean teardown function.
+ */
+export function onIncomingDocument(
+  handler: (doc: NativeIncomingDocument) => void
+): () => void {
+  if (!isNativeAndroid() || typeof handler !== 'function') {
+    return () => {};
+  }
+
+  let disposed = false;
+  let handle: PluginListenerHandle | null = null;
+
+  AhmedPaperNative.addListener('mirva:incomingDocument', (payload) => {
+    if (!disposed) {
+      handler(payload);
+    }
+  })
+    .then((listenerHandle) => {
+      if (disposed) {
+        listenerHandle.remove().catch(() => {});
+      } else {
+        handle = listenerHandle;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    handle?.remove().catch(() => {});
+  };
+}
+
+/**
+ * Subscribes to native Android Activity resume (`mirva:appResume`) and visibility resume.
+ */
+export function onNativeResume(handler: () => void): () => void {
+  if (typeof window === 'undefined' || typeof handler !== 'function') {
+    return () => {};
+  }
+  const onMirvaResume = () => handler();
+  const onVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      handler();
+    }
+  };
+  window.addEventListener('mirva:appResume', onMirvaResume);
+  document.addEventListener('visibilitychange', onVisibility);
+  return () => {
+    window.removeEventListener('mirva:appResume', onMirvaResume);
+    document.removeEventListener('visibilitychange', onVisibility);
+  };
+}
+
+/**
+ * Checks MANAGE_EXTERNAL_STORAGE (Android 11+) or READ_EXTERNAL_STORAGE (Android 10-).
+ */
+export async function checkStoragePermission(): Promise<StoragePermissionResult> {
+  if (!isNativeAndroid()) {
+    return { granted: true };
+  }
+  try {
+    return await AhmedPaperNative.checkStoragePermission();
+  } catch {
+    return { granted: false };
+  }
+}
+
+/**
+ * Requests All Files Access (Android 11+) or runtime storage permission (Android 10-).
+ */
+export async function requestStoragePermission(): Promise<StoragePermissionResult> {
+  if (!isNativeAndroid()) {
+    return { granted: true };
+  }
+  try {
+    return await AhmedPaperNative.requestStoragePermission();
+  } catch {
+    return { granted: false };
+  }
+}
+
+/**
+ * Scans device storage for PDF, DOCX, DOC, PPTX, and PPT documents grouped by folder.
+ */
+export async function scanDeviceDocuments(): Promise<DeviceDocumentsScanResult> {
+  if (!isNativeAndroid()) {
+    return { ...EMPTY_SCAN, counts: { ...EMPTY_COUNTS }, folders: [], files: [] };
+  }
+  try {
+    const res = await AhmedPaperNative.scanDeviceDocuments();
+    return {
+      totalFiles: Number(res?.totalFiles) || 0,
+      counts: {
+        pdf: Number(res?.counts?.pdf) || 0,
+        docx: Number(res?.counts?.docx) || 0,
+        doc: Number(res?.counts?.doc) || 0,
+        pptx: Number(res?.counts?.pptx) || 0,
+        ppt: Number(res?.counts?.ppt) || 0,
+      },
+      folders: Array.isArray(res?.folders) ? res.folders : [],
+      files: Array.isArray(res?.files) ? res.files : [],
+      hasAllFilesAccess: Boolean(res?.hasAllFilesAccess),
+    };
+  } catch {
+    return { ...EMPTY_SCAN, counts: { ...EMPTY_COUNTS }, folders: [], files: [] };
+  }
+}
+
+/**
+ * Lists documents saved in /storage/emulated/0/Download/MIRVA/AhmedsPaper/.
+ */
+export async function listMirvaDownloads(): Promise<MirvaDownloadsResult> {
+  if (!isNativeAndroid()) {
+    return {
+      folderPath: '/storage/emulated/0/Download/MIRVA/AhmedsPaper',
+      totalFiles: 0,
+      counts: { ...EMPTY_COUNTS },
+      files: [],
+    };
+  }
+  try {
+    const res = await AhmedPaperNative.listMirvaDownloads();
+    return {
+      folderPath: res?.folderPath || '/storage/emulated/0/Download/MIRVA/AhmedsPaper',
+      totalFiles: Number(res?.totalFiles) || 0,
+      counts: {
+        pdf: Number(res?.counts?.pdf) || 0,
+        docx: Number(res?.counts?.docx) || 0,
+        doc: Number(res?.counts?.doc) || 0,
+        pptx: Number(res?.counts?.pptx) || 0,
+        ppt: Number(res?.counts?.ppt) || 0,
+      },
+      files: Array.isArray(res?.files) ? res.files : [],
+    };
+  } catch {
+    return {
+      folderPath: '/storage/emulated/0/Download/MIRVA/AhmedsPaper',
+      totalFiles: 0,
+      counts: { ...EMPTY_COUNTS },
+      files: [],
+    };
+  }
+}
+
+/**
+ * Writes a Studio tool output into /storage/emulated/0/Download/MIRVA/AhmedsPaper/
+ * and registers it with Android MediaScanner.
+ */
+export async function saveOutputDocument(
+  payload: Uint8Array | ArrayBuffer | string,
+  fileName: string,
+  subFolder = ''
+): Promise<SaveOutputDocumentResult | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    const base64OrTempPath =
+      typeof payload === 'string' ? payload : uint8ArrayToBase64(payload);
+    return await AhmedPaperNative.saveOutputDocument({
+      base64OrTempPath,
+      fileName,
+      subFolder,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Renames a real device document on shared storage.
+ */
+export async function renameNativeFile(
+  path: string,
+  newName: string
+): Promise<{ renamed: boolean; path: string; webUrl: string; name: string } | null> {
+  if (!isNativeAndroid() || !path || !newName) return null;
+  try {
+    return await AhmedPaperNative.renameNativeFile({ path, newName });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Deletes a real device document on shared storage.
+ */
+export async function deleteNativeFile(path: string): Promise<boolean> {
+  if (!isNativeAndroid() || !path) return false;
+  try {
+    const res = await AhmedPaperNative.deleteNativeFile({ path });
+    return Boolean(res?.deleted);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Shares a local file via Android FileProvider and native share sheet.
+ */
+export async function shareNativeFile(
+  path: string,
+  mimeType?: string,
+  title?: string
+): Promise<ShareNativeFileResult | null> {
+  if (!isNativeAndroid() || !path) return null;
+  try {
+    return await AhmedPaperNative.shareFile({ path, mimeType, title });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Triggers strictly a single 18ms haptic pulse with atomic 350ms native cooldown.
+ */
+export async function vibrateSinglePulse(): Promise<VibratePulseResult> {
+  if (isNativeAndroid()) {
+    try {
+      return await AhmedPaperNative.vibrateOnce();
+    } catch {
+      return { vibrated: false };
+    }
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(18);
+      return { vibrated: true, durationMs: 18 };
+    } catch {
+      return { vibrated: false };
+    }
+  }
+  return { vibrated: false };
+}
+
+/**
+ * Minimizes / exits the native Android activity when user confirms double-back exit.
+ */
+export async function exitNativeApp(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await AhmedPaperNative.exitApp();
+    return Boolean(res?.exited);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Downloads and launches the native Android installer for an APK update.
+ */
+export async function downloadAndInstallApk(url: string, version?: string) {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await AhmedPaperNative.downloadAndInstallApk({ url, version });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches bytes from a Capacitor portable file URL (webUrl) and converts into a browser File object.
+ */
+export async function fetchNativeDocumentAsFile(
+  webUrl: string,
+  fileName: string,
+  mimeType = 'application/octet-stream'
+): Promise<File | null> {
+  if (!webUrl) return null;
+  try {
+    const res = await fetch(webUrl);
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    if (!buf || buf.byteLength === 0) return null;
+    return new File([buf], fileName || 'document', { type: mimeType });
+  } catch {
+    return null;
+  }
+}

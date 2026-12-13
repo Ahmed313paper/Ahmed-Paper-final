@@ -37,6 +37,7 @@ import {
   stripPdfExtension,
 } from '../../utils/format.js';
 import { applyAutoSuffix } from '../../utils/storage.js';
+import { useSaveGeneratedDocument } from '../../utils/pipelineContext.js';
 
 const STUDIO_TABS = [
   { id: 'spread', label: 'تقسيم وجهين', icon: Scissors },
@@ -54,6 +55,7 @@ export function PrintPrepBookletTool({
   onLogActivity,
   settings,
 }) {
+  const { saveGeneratedOutput } = useSaveGeneratedDocument();
   const tool = getToolById('print-booklet');
   const [activeTab, setActiveTab] = useState('spread'); // 'spread' | 'odd-even' | 'booklet'
 
@@ -223,7 +225,15 @@ export function PrintPrepBookletTool({
         name: outName,
         pageCount: res.outputPageCount,
         summaryText: `تم تقسيم ${res.croppedCount} صفحة مزدوجة والإبقاء على ${res.keptIntactCount} صفحة مفردة (${formatArabicPages(res.outputPageCount)}).`,
-        saved: false,
+        saved: true,
+      });
+      await saveGeneratedOutput?.({
+        name: outName,
+        bytes: res.bytes,
+        pageCount: res.outputPageCount,
+        docType: 'pdf',
+        sourceTool: 'تجهيز الطباعة والكتيب',
+        silent: true,
       });
       onLogActivity?.({
         toolId: 'print-booklet',
@@ -264,8 +274,28 @@ export function PrintPrepBookletTool({
         reversedEven: res.reversedEven,
         addedBlankPage: res.addedBlankPage,
         blankPosition: res.blankPosition,
-        saved: false,
+        saved: true,
       });
+      if (res.oddBytes?.byteLength > 0) {
+        await saveGeneratedOutput?.({
+          name: oddName,
+          bytes: res.oddBytes,
+          pageCount: res.oddPageCount,
+          docType: 'pdf',
+          sourceTool: 'تجهيز الطباعة والكتيب',
+          silent: true,
+        });
+      }
+      if (res.evenBytes?.byteLength > 0) {
+        await saveGeneratedOutput?.({
+          name: evenName,
+          bytes: res.evenBytes,
+          pageCount: res.evenPageCount,
+          docType: 'pdf',
+          sourceTool: 'تجهيز الطباعة والكتيب',
+          silent: true,
+        });
+      }
       onLogActivity?.({
         toolId: 'print-booklet',
         toolName: 'تجهيز الطباعة والكتيب — زوجي وفردي',
@@ -311,7 +341,15 @@ export function PrintPrepBookletTool({
         pageCount: res.outputPageCount,
         sheetCount: res.sheetCount,
         blankPagesAdded: res.blankPagesAdded,
-        saved: false,
+        saved: true,
+      });
+      await saveGeneratedOutput?.({
+        name: outName,
+        bytes: res.bytes,
+        pageCount: res.outputPageCount,
+        docType: 'pdf',
+        sourceTool: 'تجهيز الطباعة والكتيب',
+        silent: true,
       });
       onLogActivity?.({
         toolId: 'print-booklet',

@@ -35,6 +35,21 @@ import {
 } from './utils/versionUtils.js';
 import { useIsInstalledApp } from './utils/useIsInstalledApp.js';
 import {
+  checkStoragePermission,
+  deleteNativeFile,
+  fetchNativeDocumentAsFile,
+  getLaunchIntentDocument,
+  isNativeAndroid,
+  listMirvaDownloads,
+  onIncomingDocument,
+  onNativeResume,
+  renameNativeFile,
+  requestStoragePermission,
+  saveOutputDocument,
+  scanDeviceDocuments,
+  shareNativeFile,
+} from './utils/ahmedPaperNative.ts';
+import {
   buildIncomingRoutePlan,
   setupIncomingFileRouter,
 } from './utils/incomingFileRouter.js';
@@ -69,6 +84,7 @@ import {
   toggleVaultFileFavorite,
   touchVaultFileOpened,
   updateVaultFileBytes,
+  updateVaultFileMeta,
 } from './utils/fileVault.js';
 import {
   buildLocalBackupPayload,
@@ -178,6 +194,11 @@ function getMimeForDocType(docType, filename = '') {
 }
 
 function triggerBrowserDownload(bytes, filename, docType) {
+  if (isNativeAndroid()) {
+    const safeBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    saveOutputDocument(safeBytes, filename || 'document.pdf').catch(() => {});
+    return;
+  }
   const blob = new Blob([bytes], { type: getMimeForDocType(docType, filename) });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -187,6 +208,28 @@ function triggerBrowserDownload(bytes, filename, docType) {
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+const DEVICE_FAVORITES_STORAGE_KEY = 'mirva_ahmedpaper_device_favorites_v4';
+
+function loadDeviceFavorites() {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(DEVICE_FAVORITES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDeviceFavorites(map) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(DEVICE_FAVORITES_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export default function App() {
@@ -211,6 +254,17 @@ export default function App() {
   const [openCreateFolderSignal, setOpenCreateFolderSignal] = useState(0);
   const [linkedFiles, setLinkedFiles] = useState([]);
   const [isImporting, setIsImporting] = useState(false);
+
+  // V4.0 Stage 2 — Native Android Storage Permission, Device Folder Discovery & MIRVA Downloads
+  const nativeAndroid = useMemo(() => isNativeAndroid(), []);
+  const [storagePermissionGranted, setStoragePermissionGranted] = useState(() => !isNativeAndroid());
+  const [isScanningDevice, setIsScanningDevice] = useState(false);
+  const [deviceFolders, setDeviceFolders] = useState([]);
+  const [mirvaDownloads, setMirvaDownloads] = useState([]);
+  const [deviceFavorites, setDeviceFavorites] = useState(() => loadDeviceFavorites());
+  const seenNativeDocIdsRef = useRef(new Set());
+  const vaultFilesRef = useRef([]);
+  vaultFilesRef.current = vaultFiles;
 
   // V3.0 Custom Text Fonts Vault (hydrated via FontFace API for 100% offline use)
   const [customFonts, setCustomFonts] = useState([]);
@@ -324,12 +378,57 @@ export default function App() {
     }
   }, []);
 
+  const refreshNativeDeviceLibrary = useCallback(async ({ downloadsOnly = false } = {}) => {
+    if (!nativeAndroid) return;
+    try {
+      const downloadsRes = await listMirvaDownloads();
+      setMirvaDownloads(Array.isArray(downloadsRes?.files) ? downloadsRes.files : []);
+
+      if (downloadsOnly) return;
+
+      const perm = await checkStoragePermission();
+      const granted = Boolean(perm?.granted);
+      setStoragePermissionGranted(granted);
+
+      if (!granted) {
+        setDeviceFolders([]);
+        return;
+      }
+
+      setIsScanningDevice(true);
+      const scanRes = await scanDeviceDocuments();
+      setDeviceFolders(Array.isArray(scanRes?.folders) ? scanRes.folders : []);
+    } catch {
+      // Keep previous list on transient IO error
+    } finally {
+      if (!downloadsOnly) setIsScanningDevice(false);
+    }
+  }, [nativeAndroid]);
+
+  const handleRequestStoragePermission = useCallback(async () => {
+    if (!nativeAndroid) return;
+    const res = await requestStoragePermission();
+    if (res?.granted) {
+      setStoragePermissionGranted(true);
+      await refreshNativeDeviceLibrary();
+    }
+  }, [nativeAndroid, refreshNativeDeviceLibrary]);
+
   useEffect(() => {
     refreshVaultList();
     refreshCustomFonts();
+    refreshNativeDeviceLibrary();
     // V3.0 Part 3A Tier 3: Proactively request persistent browser storage to guard the Vault
     requestPersistentVaultStorage().catch(() => {});
-  }, [refreshVaultList, refreshCustomFonts]);
+  }, [refreshVaultList, refreshCustomFonts, refreshNativeDeviceLibrary]);
+
+  // Automatically re-check storage permission and re-scan folders when returning from Android Settings
+  useEffect(() => {
+    if (!nativeAndroid) return undefined;
+    return onNativeResume(() => {
+      refreshNativeDeviceLibrary();
+    });
+  }, [nativeAndroid, refreshNativeDeviceLibrary]);
 
   // V3.0 Part 3A: Keep MIVRA sound & haptics preferences synced and unlock Web Audio on first gesture
   useEffect(() => {
@@ -921,25 +1020,40 @@ export default function App() {
   );
 
   const handleSaveBytesToVault = useCallback(
-    async (bytes, name, { pathLabel = "/Ahmed's Paper/Vault", openInReader = false } = {}) => {
+    async (bytes, name, { pathLabel = "/Ahmed's Paper/Vault", openInReader = false, sourceTool = null } = {}) => {
       if (!bytes) return null;
-      const { pageCount, thumbnailDataUrl } = await extractPdfThumbnailAndCount(bytes);
+      const safeBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const safeName = sanitizeFilename(name, 'document.pdf');
+      const { pageCount, thumbnailDataUrl } = await extractPdfThumbnailAndCount(safeBytes);
+
+      let nativeSaved = null;
+      if (isNativeAndroid()) {
+        nativeSaved = await saveOutputDocument(safeBytes, safeName);
+      }
+
       const saved = await savePdfToVault({
-        name: name || 'document.pdf',
-        path: pathLabel,
-        sourceType: 'created',
-        bytes,
+        name: nativeSaved?.name || safeName,
+        path: nativeSaved ? '/Download/MIRVA/AhmedsPaper' : pathLabel,
+        sourceType: 'generated',
+        isGenerated: true,
+        sourceTool: sourceTool || 'أدوات التطبيق',
+        bytes: safeBytes,
         pageCount,
         thumbnailDataUrl,
+        nativePath: nativeSaved?.path || null,
+        nativeWebUrl: nativeSaved?.webUrl || null,
       });
       await refreshVaultList();
+      if (nativeSaved) {
+        refreshNativeDeviceLibrary({ downloadsOnly: true }).catch(() => {});
+      }
       requestPersistentVaultStorage().catch(() => {});
       if (openInReader) {
-        await openVaultRecordInReader(saved, bytes);
+        await openVaultRecordInReader(saved, safeBytes);
       }
       return saved;
     },
-    [refreshVaultList, openVaultRecordInReader]
+    [refreshVaultList, refreshNativeDeviceLibrary, openVaultRecordInReader]
   );
 
   // V3.0 Part 1: Single-Copy Generated Output Saver ("التحميلات" tab)
@@ -1015,6 +1129,25 @@ export default function App() {
       const safeBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       const resolvedType = docType || inferDocTypeFromName(fileName);
       const mime = getMimeForDocType(resolvedType, fileName);
+
+      if (isNativeAndroid()) {
+        const cachedRecord =
+          savedRecordByBytesRef.current.get(bytes) ||
+          savedRecordByBytesRef.current.get(safeBytes);
+        let nativePath = cachedRecord?.nativePath || null;
+        if (!nativePath) {
+          const savedNative = await saveOutputDocument(safeBytes, fileName);
+          nativePath = savedNative?.path || null;
+          if (savedNative) {
+            refreshNativeDeviceLibrary({ downloadsOnly: true }).catch(() => {});
+          }
+        }
+        if (nativePath) {
+          const shared = await shareNativeFile(nativePath, mime, fileName);
+          if (shared?.shared) return { status: 'shared' };
+        }
+      }
+
       const res = await sharePdfWithSystem({
         bytes: safeBytes,
         fileName,
@@ -1026,7 +1159,7 @@ export default function App() {
       }
       return res;
     },
-    [notify, i18nValue]
+    [notify, i18nValue, refreshNativeDeviceLibrary]
   );
 
   const handleSaveGeneratedOutput = useCallback(
@@ -1060,14 +1193,23 @@ export default function App() {
         thumbnailDataUrl = extracted.thumbnailDataUrl || '';
       }
 
+      // Persist directly to /storage/emulated/0/Download/MIRVA/AhmedsPaper/ on Capacitor Android
+      let nativeSaved = null;
+      if (isNativeAndroid()) {
+        nativeSaved = await saveOutputDocument(safeBytes, safeName);
+      }
+
       const saved = await saveGeneratedDocument({
-        name: safeName,
+        name: nativeSaved?.name || safeName,
         bytes: safeBytes,
         pageCount: resolvedPageCount,
         thumbnailDataUrl,
         docType: resolvedDocType,
         sourceTool: resolvedSourceTool,
         folderId,
+        nativePath: nativeSaved?.path || null,
+        nativeWebUrl: nativeSaved?.webUrl || null,
+        path: nativeSaved ? '/Download/MIRVA/AhmedsPaper' : undefined,
       });
       if (saved) {
         savedRecordByBytesRef.current.set(safeBytes, saved);
@@ -1076,6 +1218,9 @@ export default function App() {
         }
       }
       await refreshVaultList();
+      if (nativeSaved) {
+        refreshNativeDeviceLibrary({ downloadsOnly: true }).catch(() => {});
+      }
       playMivraChime();
 
       if (openImmediately) {
@@ -1129,6 +1274,7 @@ export default function App() {
       notify,
       openVaultRecordInReader,
       refreshVaultList,
+      refreshNativeDeviceLibrary,
       resolveDefaultSourceToolLabel,
     ]
   );
@@ -1196,10 +1342,29 @@ export default function App() {
   const handleShareVaultFile = useCallback(
     async (file) => {
       if (!file) return;
+      const mime = getMimeForDocType(file.docType, file.name);
+
+      if (isNativeAndroid()) {
+        const directNativePath =
+          file.nativePath ||
+          (typeof file.path === 'string' && file.path.startsWith('/storage/') ? file.path : null);
+        if (directNativePath) {
+          const shared = await shareNativeFile(directNativePath, mime, file.name);
+          if (shared?.shared) return;
+        }
+      }
+
       let bytes = null;
       if (file.sourceType === 'linked' && file.fileHandle) {
         const f = await file.fileHandle.getFile();
         bytes = new Uint8Array(await f.arrayBuffer());
+      } else if (file.webUrl || file.nativeWebUrl) {
+        try {
+          const res = await fetch(file.webUrl || file.nativeWebUrl);
+          if (res.ok) bytes = new Uint8Array(await res.arrayBuffer());
+        } catch {
+          bytes = await getVaultFileBytes(file.id);
+        }
       } else {
         bytes = await getVaultFileBytes(file.id);
       }
@@ -1207,7 +1372,15 @@ export default function App() {
         notify(i18nValue.t('readerErrorDoc'), 'error');
         return;
       }
-      const mime = getMimeForDocType(file.docType, file.name);
+
+      if (isNativeAndroid()) {
+        const savedNative = await saveOutputDocument(bytes, file.name);
+        if (savedNative?.path) {
+          const shared = await shareNativeFile(savedNative.path, mime, file.name);
+          if (shared?.shared) return;
+        }
+      }
+
       const fileObj = new File([bytes], file.name, { type: mime });
       if (
         typeof navigator !== 'undefined' &&
@@ -1228,6 +1401,133 @@ export default function App() {
       notify(i18nValue.t('shareFallbackDownloadToast'), 'info');
     },
     [i18nValue, notify]
+  );
+
+  const handleOpenNativeDeviceFile = useCallback(
+    async (deviceFile) => {
+      if (!deviceFile) return;
+      const targetPath = deviceFile.nativePath || deviceFile.path;
+      const existing = vaultFilesRef.current.find(
+        (vf) => vf.nativePath && targetPath && vf.nativePath === targetPath
+      );
+      if (existing) {
+        await openVaultRecordInReader(existing);
+        return;
+      }
+
+      const targetWebUrl = deviceFile.webUrl || deviceFile.nativeWebUrl;
+      if (!targetWebUrl) {
+        await openVaultRecordInReader(deviceFile);
+        return;
+      }
+
+      setIsImporting(true);
+      try {
+        const fetched = await fetchNativeDocumentAsFile(
+          targetWebUrl,
+          deviceFile.name,
+          deviceFile.mimeType || getMimeForDocType(deviceFile.docType, deviceFile.name)
+        );
+        if (!fetched) {
+          notify(i18nValue.t('readerErrorDoc'), 'error');
+          return;
+        }
+        const inspected = await inspectDocumentFormat(fetched);
+        if (inspected.format === 'legacy-office') {
+          notify(
+            lang === 'en'
+              ? 'Legacy .doc/.ppt binary files cannot be opened directly. Please convert or save as .docx/.pptx/.pdf.'
+              : 'صيغ Office القديمة (.doc / .ppt) غير مدعومة مباشرة؛ يرجى حفظ الملف بصيغة .docx أو .pptx أو PDF.',
+            'info'
+          );
+          return;
+        }
+        if (!inspected.ok || !['pdf', 'docx', 'pptx'].includes(inspected.format)) {
+          notify(i18nValue.t('securityInvalidPdfToast'), 'error');
+          return;
+        }
+
+        const bytes = new Uint8Array(await fetched.arrayBuffer());
+        let pageCount = 1;
+        let thumbnailDataUrl = '';
+        if (inspected.format === 'pdf') {
+          const extracted = await extractPdfThumbnailAndCount(bytes);
+          pageCount = extracted.pageCount;
+          thumbnailDataUrl = extracted.thumbnailDataUrl;
+        }
+
+        const isStarred = Boolean(targetPath && deviceFavorites[targetPath]);
+        const isMirvaDownload = Boolean(
+          deviceFile.isMirvaDownload ||
+            (typeof targetPath === 'string' && targetPath.includes('/Download/MIRVA/AhmedsPaper'))
+        );
+
+        const saved = await savePdfToVault({
+          name: deviceFile.name,
+          path: deviceFile.relativeFolder || deviceFile.folderName || '/Device',
+          sourceType: isMirvaDownload ? 'generated' : 'device',
+          isGenerated: isMirvaDownload,
+          sourceTool: isMirvaDownload ? 'MIRVA Downloads' : null,
+          docType: inspected.format,
+          bytes,
+          pageCount,
+          thumbnailDataUrl,
+          favorite: isStarred,
+          nativePath: targetPath || null,
+          nativeWebUrl: targetWebUrl,
+        });
+        await refreshVaultList();
+        await openVaultRecordInReader(saved, bytes);
+      } catch {
+        notify(i18nValue.t('readerErrorDoc'), 'error');
+      } finally {
+        setIsImporting(false);
+      }
+    },
+    [deviceFavorites, i18nValue, lang, notify, openVaultRecordInReader, refreshVaultList]
+  );
+
+  const handleToggleDeviceFavorite = useCallback(
+    async (deviceFile) => {
+      const targetPath = deviceFile?.nativePath || deviceFile?.path;
+      if (!targetPath) return;
+
+      const existing = vaultFilesRef.current.find((vf) => vf.nativePath === targetPath);
+      if (existing) {
+        const updated = await toggleVaultFileFavorite(existing.id);
+        if (updated) {
+          setVaultFiles((prev) => prev.map((f) => (f.id === existing.id ? updated : f)));
+        }
+      }
+
+      setDeviceFavorites((prev) => {
+        const next = { ...prev };
+        if (next[targetPath]) {
+          delete next[targetPath];
+        } else {
+          next[targetPath] = {
+            id: `device-fav-${targetPath}`,
+            name: deviceFile.name,
+            path: targetPath,
+            nativePath: targetPath,
+            webUrl: deviceFile.webUrl || deviceFile.nativeWebUrl || '',
+            extension: deviceFile.extension || inferDocTypeFromName(deviceFile.name, 'pdf'),
+            docType: deviceFile.docType || deviceFile.extension || inferDocTypeFromName(deviceFile.name, 'pdf'),
+            mimeType: deviceFile.mimeType || getMimeForDocType(deviceFile.docType, deviceFile.name),
+            size: Number(deviceFile.size) || 0,
+            lastModified: Number(deviceFile.lastModified) || Date.now(),
+            folderName: deviceFile.folderName || 'Device',
+            folderPath: deviceFile.folderPath || '',
+            relativeFolder: deviceFile.relativeFolder || deviceFile.folderName || '',
+            sourceType: 'device',
+            favorite: true,
+          };
+        }
+        saveDeviceFavorites(next);
+        return next;
+      });
+    },
+    []
   );
 
   const handleCreateFolderFromQuickSheet = useCallback(() => {
@@ -1312,17 +1612,31 @@ export default function App() {
         }
         setActiveReaderTabId(null);
         setCompareModeState({ open: false, initialDocA: null });
-        setIncomingFile({
-          id: `incoming-imgs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          toolId: 'pdf-images',
-          subTab: 'images-to-pdf',
-          files: verifiedImages,
-        });
-        setActiveToolId('pdf-images');
-        notify(
-          plan.mixed ? i18nValue.t('routerMixedSkippedToast') : i18nValue.t('routerRoutedImagesToast'),
-          'success'
-        );
+        const routeToScanner =
+          meta.source === 'native-android-intent' ||
+          meta.source === 'capacitor-intent' ||
+          meta.source === 'share-target';
+        if (routeToScanner) {
+          setIncomingFile({
+            id: `incoming-scan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            toolId: 'smart-scanner',
+            files: verifiedImages,
+          });
+          setActiveToolId('smart-scanner');
+          notify(i18nValue.t('scannerIncomingImagesToast'), 'success');
+        } else {
+          setIncomingFile({
+            id: `incoming-imgs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            toolId: 'pdf-images',
+            subTab: 'images-to-pdf',
+            files: verifiedImages,
+          });
+          setActiveToolId('pdf-images');
+          notify(
+            plan.mixed ? i18nValue.t('routerMixedSkippedToast') : i18nValue.t('routerRoutedImagesToast'),
+            'success'
+          );
+        }
         scrollToTop();
         return;
       }
@@ -1423,6 +1737,169 @@ export default function App() {
       onRouteFiles: (plan, meta) => routeIncomingPlanRef.current?.(plan, meta),
     });
   }, []);
+
+  // V4.0 Stage 2 — Native Android ACTION_VIEW / ACTION_SEND / ACTION_SEND_MULTIPLE auto-open on cold start & warm resume
+  useEffect(() => {
+    if (!nativeAndroid) return undefined;
+    let disposed = false;
+
+    const drainNativeLaunchIntents = async (initialPayload = null) => {
+      const stagedDocs = [];
+      const pushIfUnseen = (payload) => {
+        if (!payload || !payload.hasDocument || !payload.webUrl) return;
+        const key = payload.docId || payload.path || payload.webUrl;
+        if (seenNativeDocIdsRef.current.has(key)) return;
+        seenNativeDocIdsRef.current.add(key);
+        stagedDocs.push(payload);
+      };
+
+      if (initialPayload) {
+        pushIfUnseen(initialPayload);
+      }
+
+      // Always call getLaunchIntentDocument() to consume cold-start or queued ACTION_SEND_MULTIPLE items
+      for (let i = 0; i < 32; i += 1) {
+        const nextDoc = await getLaunchIntentDocument();
+        if (!nextDoc || !nextDoc.hasDocument || !nextDoc.webUrl) break;
+        pushIfUnseen(nextDoc);
+        if (!nextDoc.remainingCount || nextDoc.remainingCount <= 0) break;
+      }
+
+      if (disposed || stagedDocs.length === 0) return;
+
+      const resolvedFiles = [];
+      for (const doc of stagedDocs) {
+        const fileObj = await fetchNativeDocumentAsFile(
+          doc.webUrl,
+          doc.name || 'shared_document',
+          doc.mimeType || 'application/octet-stream'
+        );
+        if (fileObj) {
+          resolvedFiles.push({ file: fileObj, doc });
+        }
+      }
+
+      if (disposed || resolvedFiles.length === 0) return;
+
+      const imageItems = [];
+      const docItems = [];
+      for (const item of resolvedFiles) {
+        const mime = String(item.doc.mimeType || item.file.type || '').toLowerCase();
+        const lowerName = String(item.file.name || '').toLowerCase();
+        if (mime.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(lowerName)) {
+          imageItems.push(item.file);
+        } else {
+          docItems.push(item);
+        }
+      }
+
+      // 1) Incoming PDF / DOCX / DOC / PPTX / PPT -> save to Recent Vault & open immediately in Reader
+      if (docItems.length > 0) {
+        setIsImporting(true);
+        try {
+          let firstSaved = null;
+          let firstBytes = null;
+          let hasLegacyOffice = false;
+
+          for (const { file, doc } of docItems) {
+            const inspected = await inspectDocumentFormat(file);
+            if (inspected.format === 'legacy-office') {
+              hasLegacyOffice = true;
+              continue;
+            }
+            if (!inspected.ok || !['pdf', 'docx', 'pptx'].includes(inspected.format)) {
+              continue;
+            }
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            let pageCount = 1;
+            let thumbnailDataUrl = '';
+            if (inspected.format === 'pdf') {
+              const extracted = await extractPdfThumbnailAndCount(bytes);
+              pageCount = extracted.pageCount;
+              thumbnailDataUrl = extracted.thumbnailDataUrl;
+            }
+            const extRe = new RegExp(`\\.${inspected.format}$`, 'i');
+            const rawSafe = sanitizeFilename(file.name, `document.${inspected.format}`);
+            const safeName = extRe.test(rawSafe) ? rawSafe : `${rawSafe}.${inspected.format}`;
+
+            const saved = await savePdfToVault({
+              name: safeName,
+              path: '/External/Opened',
+              sourceType: 'external',
+              docType: inspected.format,
+              bytes,
+              pageCount,
+              thumbnailDataUrl,
+              nativePath: doc.path || null,
+              nativeWebUrl: doc.webUrl || null,
+            });
+            if (!firstSaved) {
+              firstSaved = saved;
+              firstBytes = bytes;
+            }
+          }
+
+          if (hasLegacyOffice && !firstSaved) {
+            notify(
+              lang === 'en'
+                ? 'Legacy .doc/.ppt binary files cannot be opened directly. Please save as .docx, .pptx, or .pdf first.'
+                : 'صيغ Office القديمة (.doc / .ppt) غير مدعومة مباشرة؛ يرجى حفظ الملف بصيغة .docx أو .pptx أو PDF.',
+              'info'
+            );
+          }
+
+          if (firstSaved && !disposed) {
+            await refreshVaultList();
+            requestPersistentVaultStorage().catch(() => {});
+            setActiveToolId(null);
+            setSheetPreviewState(null);
+            setDownloadCenterOpen(false);
+            setQuickActionOpen(false);
+            setDroppedFile(null);
+            setCompareModeState({ open: false, initialDocA: null });
+            await openVaultRecordInReader(firstSaved, firstBytes);
+            notify(i18nValue.t('externalFileOpenedToast'), 'success');
+          }
+        } catch {
+          notify(i18nValue.t('readerErrorDoc'), 'error');
+        } finally {
+          if (!disposed) setIsImporting(false);
+        }
+        return;
+      }
+
+      // 2) Incoming image/* via ACTION_SEND -> route directly into Smart Scanner ready for cropping/PDF export
+      if (imageItems.length > 0 && !disposed) {
+        setActiveReaderTabId(null);
+        setSheetPreviewState(null);
+        setDownloadCenterOpen(false);
+        setQuickActionOpen(false);
+        setDroppedFile(null);
+        setCompareModeState({ open: false, initialDocA: null });
+        setIncomingFile({
+          id: `native-scan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          toolId: 'smart-scanner',
+          files: imageItems,
+        });
+        setActiveToolId('smart-scanner');
+        notify(i18nValue.t('scannerIncomingImagesToast'), 'success');
+        scrollToTop();
+      }
+    };
+
+    // Cold-start intake
+    drainNativeLaunchIntents();
+
+    // Warm-resume intake (`mirva:incomingDocument`)
+    const unsubscribe = onIncomingDocument((docPayload) => {
+      drainNativeLaunchIntents(docPayload);
+    });
+
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, [nativeAndroid, i18nValue, lang, notify, openVaultRecordInReader, refreshVaultList, scrollToTop]);
 
   const handleOpenSamplePdf = useCallback(async () => {
     setIsImporting(true);
@@ -1660,15 +2137,47 @@ export default function App() {
     }
   }, []);
 
-  const handleRenameFile = useCallback(async (fileId, newName) => {
+  const handleRenameFile = useCallback(async (fileIdOrObj, newName) => {
     const safeName = sanitizeFilename(newName, 'document.pdf');
-    const updated = await renameVaultFile(fileId, safeName);
+    const isNativeOnly =
+      typeof fileIdOrObj === 'object' &&
+      fileIdOrObj !== null &&
+      fileIdOrObj.sourceType === 'mirva-download';
+
+    if (isNativeOnly && fileIdOrObj.nativePath) {
+      const renamedNative = await renameNativeFile(fileIdOrObj.nativePath, safeName);
+      if (renamedNative?.renamed) {
+        await refreshNativeDeviceLibrary({ downloadsOnly: true });
+      }
+      return;
+    }
+
+    const fileId = typeof fileIdOrObj === 'string' ? fileIdOrObj : fileIdOrObj?.id;
+    if (!fileId) return;
+    const existing = vaultFilesRef.current.find((f) => f.id === fileId);
+
+    let nativePatch = null;
+    if (isNativeAndroid() && existing?.nativePath) {
+      const renamedNative = await renameNativeFile(existing.nativePath, safeName);
+      if (renamedNative?.renamed) {
+        nativePatch = {
+          nativePath: renamedNative.path,
+          nativeWebUrl: renamedNative.webUrl,
+        };
+      }
+    }
+
+    let updated = await renameVaultFile(fileId, safeName);
     if (!updated) return;
+    if (nativePatch) {
+      updated = (await updateVaultFileMeta(fileId, nativePatch)) || updated;
+      refreshNativeDeviceLibrary({ downloadsOnly: true }).catch(() => {});
+    }
     setVaultFiles((prev) => prev.map((f) => (f.id === fileId ? updated : f)));
     setOpenReaderTabs((prev) =>
       prev.map((tab) => (tab.id === fileId ? { ...tab, name: updated.name } : tab))
     );
-  }, []);
+  }, [refreshNativeDeviceLibrary]);
 
   const handleDeleteFile = useCallback(
     async (fileOrId) => {
@@ -1679,15 +2188,26 @@ export default function App() {
             linkedFiles.find((f) => f.id === fileOrId) || { id: fileOrId, sourceType: 'vault' }
           : fileOrId;
       if (!target?.id) return;
+
+      if (target.sourceType === 'mirva-download' && target.nativePath) {
+        await deleteNativeFile(target.nativePath);
+        await refreshNativeDeviceLibrary({ downloadsOnly: true });
+        return;
+      }
+
       if (target.sourceType === 'linked') {
         setLinkedFiles((prev) => prev.filter((f) => f.id !== target.id));
       } else {
+        if (isNativeAndroid() && target.isGenerated && target.nativePath) {
+          await deleteNativeFile(target.nativePath);
+          refreshNativeDeviceLibrary({ downloadsOnly: true }).catch(() => {});
+        }
         await deleteVaultFile(target.id);
         setVaultFiles((prev) => prev.filter((f) => f.id !== target.id));
       }
       handleCloseReaderTab(target.id);
     },
-    [vaultFiles, linkedFiles, handleCloseReaderTab]
+    [vaultFiles, linkedFiles, handleCloseReaderTab, refreshNativeDeviceLibrary]
   );
 
   const handleDownloadVaultFile = useCallback(async (file) => {
@@ -2236,6 +2756,8 @@ export default function App() {
                   <Suspense fallback={<ToolLoadingSkeleton />}>
                     {activeToolId === 'smart-scanner' && (
                       <SmartScannerTool
+                        incomingFile={activeIncomingForCurrentTool}
+                        onConsumeIncoming={() => setIncomingFile(null)}
                         onContinueInTool={handleContinueInTool}
                         onNotify={notify}
                         onLogActivity={handleLogActivity}
@@ -2342,6 +2864,16 @@ export default function App() {
                       searchQuery={searchQuery}
                       isImporting={isImporting}
                       openCreateFolderSignal={openCreateFolderSignal}
+                      isNativeAndroid={nativeAndroid}
+                      storagePermissionGranted={storagePermissionGranted}
+                      isScanningDevice={isScanningDevice}
+                      deviceFolders={deviceFolders}
+                      mirvaDownloads={mirvaDownloads}
+                      deviceFavorites={deviceFavorites}
+                      onRequestStoragePermission={handleRequestStoragePermission}
+                      onRescanDeviceDocuments={() => refreshNativeDeviceLibrary()}
+                      onOpenDeviceFile={handleOpenNativeDeviceFile}
+                      onToggleDeviceFavorite={handleToggleDeviceFavorite}
                       onImportPdfFiles={handleImportPdfFiles}
                       onLinkLocalFolder={handleLinkLocalFolder}
                       onOpenSamplePdf={handleOpenSamplePdf}

@@ -233,6 +233,8 @@ export function toVaultMetadata(record) {
     isGenerated: Boolean(meta.isGenerated),
     sourceTool: meta.sourceTool || null,
     folderId: meta.folderId || null,
+    nativePath: meta.nativePath || null,
+    nativeWebUrl: meta.nativeWebUrl || null,
     readerThemeOverride: meta.readerThemeOverride
       ? normalizeReaderTone(meta.readerThemeOverride)
       : null,
@@ -391,6 +393,8 @@ export async function savePdfToVault({
   isGenerated = false,
   sourceTool = null,
   folderId = null,
+  nativePath = null,
+  nativeWebUrl = null,
 }) {
   const now = Date.now();
   const safeName = String(name || 'document.pdf').trim() || 'document.pdf';
@@ -407,6 +411,8 @@ export async function savePdfToVault({
     isGenerated: Boolean(isGenerated),
     sourceTool: sourceTool ? String(sourceTool).trim() : null,
     folderId: folderId || null,
+    nativePath: nativePath ? String(nativePath) : null,
+    nativeWebUrl: nativeWebUrl ? String(nativeWebUrl) : null,
     readerThemeOverride: null,
     autoCropMargins: false,
     createdAt: now,
@@ -445,6 +451,9 @@ export async function saveGeneratedDocument({
   sourceTool = 'أدوات التطبيق',
   thumbnailDataUrl = null,
   folderId = null,
+  nativePath = null,
+  nativeWebUrl = null,
+  path = null,
 }) {
   const isScan = sourceTool === 'الماسح' || sourceTool === 'Scanner';
   return savePdfToVault({
@@ -453,11 +462,14 @@ export async function saveGeneratedDocument({
     bytes,
     pageCount,
     docType,
+    path: path || (nativePath ? '/Download/MIRVA/AhmedsPaper' : undefined),
     sourceType: isScan ? 'scanned' : 'generated',
     isGenerated: true,
     sourceTool,
     thumbnailDataUrl,
     folderId,
+    nativePath,
+    nativeWebUrl,
   });
 }
 

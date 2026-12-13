@@ -9,6 +9,8 @@
  *   5) On Home with zero overlays -> 2-second double-back exit confirmation guard
  */
 
+import { exitNativeApp, isNativeAndroid } from './ahmedPaperNative.ts';
+
 export const DOUBLE_BACK_EXIT_WINDOW_MS = 2000;
 
 /**
@@ -88,38 +90,54 @@ export function attachCapacitorBackButtonListener(onBack) {
   }
 
   const capApp = window.Capacitor?.Plugins?.App;
-  if (!capApp || typeof capApp.addListener !== 'function') {
-    return () => {};
-  }
-
   let removed = false;
   let handle = null;
-  try {
-    const maybePromise = capApp.addListener('backButton', (event) => {
-      const handled = onBack(event);
-      if (handled === 'allow-exit' && typeof capApp.exitApp === 'function') {
+
+  const onMirvaNativeBack = (event) => {
+    const handled = onBack(event);
+    if (handled === 'allow-exit') {
+      if (isNativeAndroid()) {
+        exitNativeApp().catch(() => {});
+      } else if (typeof capApp?.exitApp === 'function') {
         capApp.exitApp();
       }
-    });
-    if (maybePromise && typeof maybePromise.then === 'function') {
-      maybePromise
-        .then((listener) => {
-          if (removed) {
-            listener?.remove?.();
-          } else {
-            handle = listener;
-          }
-        })
-        .catch(() => {});
-    } else {
-      handle = maybePromise;
     }
-  } catch {
-    // Ignore non-Capacitor runtime errors
+  };
+  window.addEventListener('mirva:nativeBack', onMirvaNativeBack);
+
+  if (capApp && typeof capApp.addListener === 'function') {
+    try {
+      const maybePromise = capApp.addListener('backButton', (event) => {
+        const handled = onBack(event);
+        if (handled === 'allow-exit') {
+          if (isNativeAndroid()) {
+            exitNativeApp().catch(() => {});
+          } else if (typeof capApp.exitApp === 'function') {
+            capApp.exitApp();
+          }
+        }
+      });
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise
+          .then((listener) => {
+            if (removed) {
+              listener?.remove?.();
+            } else {
+              handle = listener;
+            }
+          })
+          .catch(() => {});
+      } else {
+        handle = maybePromise;
+      }
+    } catch {
+      // Ignore non-Capacitor runtime errors
+    }
   }
 
   return () => {
     removed = true;
+    window.removeEventListener('mirva:nativeBack', onMirvaNativeBack);
     try {
       handle?.remove?.();
     } catch {

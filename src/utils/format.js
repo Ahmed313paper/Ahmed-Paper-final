@@ -1,6 +1,7 @@
 /**
- * Formatting, Arabic pluralization, and browser download helpers.
+ * Formatting, Arabic pluralization, and browser/native download helpers.
  */
+import { isNativeAndroid, saveOutputDocument } from './ahmedPaperNative.ts';
 
 export function yieldToMain() {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -92,6 +93,11 @@ export function triggerBlobDownload(blobUrl, filename) {
 }
 
 export function downloadBytesDirect(bytes, filename, mimeType = 'application/pdf') {
+  if (isNativeAndroid()) {
+    const safeBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    saveOutputDocument(safeBytes, filename || 'document.pdf').catch(() => {});
+    return;
+  }
   const url = createBlobUrl(bytes, mimeType);
   triggerBlobDownload(url, filename);
   setTimeout(() => {

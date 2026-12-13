@@ -303,6 +303,8 @@ function CornerCropEditor({ page, onChangeCorners, hintText }) {
 }
 
 export function SmartScannerTool({
+  incomingFile = null,
+  onConsumeIncoming,
   onContinueInTool,
   onSendToSplitter,
   onNotify,
@@ -330,6 +332,7 @@ export function SmartScannerTool({
   const [isImportingImages, setIsImportingImages] = useState(false);
   const [importError, setImportError] = useState('');
   const importRunIdRef = useRef(0);
+  const consumedIncomingIdRef = useRef(null);
   const [progress, setProgress] = useState({ percent: 0, label: '' });
   const [outputPdf, setOutputPdf] = useState(null);
 
@@ -367,6 +370,22 @@ export function SmartScannerTool({
       cancelled = true;
     };
   }, [activePage, viewMode]);
+
+  // Automatically ingest incoming shared image(s) from ACTION_SEND / ACTION_SEND_MULTIPLE
+  useEffect(() => {
+    if (!incomingFile || !incomingFile.id) return;
+    if (consumedIncomingIdRef.current === incomingFile.id) return;
+    const filesToLoad = Array.isArray(incomingFile.files)
+      ? incomingFile.files
+      : incomingFile.file
+        ? [incomingFile.file]
+        : [];
+    if (filesToLoad.length === 0) return;
+    consumedIncomingIdRef.current = incomingFile.id;
+    handleFilesSelected(filesToLoad);
+    onConsumeIncoming?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingFile]);
 
   const handleCancelImport = () => {
     importRunIdRef.current += 1;
