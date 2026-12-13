@@ -24,6 +24,8 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Check,
   ShieldCheck,
   RefreshCw,
@@ -79,9 +81,47 @@ function resolveOriginLabel(file, folderNameById, lang) {
   return lang === 'en' ? 'Recent Documents' : 'المستندات الأخيرة';
 }
 
-function FormatCountPills({ pdfCount = 0, docxCount = 0, pptxCount = 0 }) {
+function formatFriendlyDeviceFolderName(folder, lang = 'ar') {
+  const rawName = String(folder?.folderName || '').trim();
+  const relPath = String(folder?.relativePath || folder?.folderPath || '').toLowerCase();
+  const nameLower = rawName.toLowerCase();
+  const combined = `${nameLower} ${relPath}`;
+  const isEn = lang === 'en';
+
+  if (combined.includes('whatsapp business')) {
+    return isEn ? 'WhatsApp Business' : 'واتساب للأعمال • WhatsApp Business';
+  }
+  if (combined.includes('whatsapp')) {
+    return isEn ? 'WhatsApp Documents' : 'مستندات واتساب • WhatsApp Documents';
+  }
+  if (combined.includes('telegram')) {
+    return isEn ? 'Telegram' : 'تيليغرام • Telegram';
+  }
+  if (combined.includes('ahmedspaper') || combined.includes('mirva')) {
+    return isEn ? "Ahmed's Paper" : "أوراق أحمد • Ahmed's Paper";
+  }
+  if (nameLower === 'download' || nameLower === 'downloads') {
+    return isEn ? 'Downloads' : 'التنزيلات • Download';
+  }
+  if (nameLower === 'documents' || nameLower === 'document') {
+    return isEn ? 'Documents' : 'المستندات • Documents';
+  }
+  if (nameLower === 'dcim' || nameLower === 'pictures') {
+    return isEn ? 'Pictures' : 'الصور • Pictures';
+  }
+  if (nameLower === 'screenshots') {
+    return isEn ? 'Screenshots' : 'لقطات الشاشة • Screenshots';
+  }
+  if (nameLower === 'bluetooth') {
+    return isEn ? 'Bluetooth' : 'البلوتوث • Bluetooth';
+  }
+  return rawName || (isEn ? 'Documents' : 'المستندات');
+}
+
+function FormatCountPills({ pdfCount = 0, docxCount = 0, pptxCount = 0, compact = false }) {
+  if (!pdfCount && !docxCount && !pptxCount) return null;
   return (
-    <div dir="ltr" className="flex flex-wrap items-center gap-1.5 mt-2">
+    <div dir="ltr" className={`flex flex-wrap items-center gap-1.5 ${compact ? 'mt-1' : 'mt-2'}`}>
       {pdfCount > 0 && (
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#DC2626]/12 text-[#DC2626] dark:bg-[#DC2626]/20 dark:text-[#F87171] text-[10px] font-black tabular-nums">
           <span>PDF</span>
@@ -1245,6 +1285,7 @@ export function HomeHubView({
   ];
 
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
+  const RowChevron = isRtl ? ChevronLeft : ChevronRight;
   const hasAnyFiles = combinedFiles.length > 0;
   const activeSortOption = sortOptions.find((opt) => opt.id === sortBy) || sortOptions[0];
   const isInsideLibraryFolder = filterTab === 'library' && Boolean(activeCustomFolder || activeDeviceFolder);
@@ -1354,17 +1395,23 @@ export function HomeHubView({
           )}
         </div>
 
-        {/* Utility Sub-Header */}
+        {/* Utility Sub-Header — Compact Single Row (merged title + actions for مكتبتي) */}
         <div
           data-testid="home-utility-subheader"
-          className="flex items-center justify-between gap-2 min-h-[32px]"
+          className="flex items-center justify-between gap-2 min-h-[34px]"
         >
           <div
             data-testid="home-sub-header-label"
-            className="text-xs font-bold text-[#52525B] dark:text-[#A1A1AA] select-none truncate min-w-0"
+            className={`select-none truncate min-w-0 ${
+              filterTab === 'library' && !isInsideLibraryFolder
+                ? 'text-sm font-extrabold text-[#09090B] dark:text-white'
+                : 'text-xs font-bold text-[#52525B] dark:text-[#A1A1AA]'
+            }`}
           >
             <span>{subHeaderLabel}</span>{' '}
-            <span className="tabular-nums">({subHeaderCount})</span>
+            <span className="tabular-nums text-xs font-bold text-[#71717A] dark:text-[#A1A1AA]">
+              ({subHeaderCount})
+            </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -1811,17 +1858,12 @@ export function HomeHubView({
                   <span>{t('homeFoldersBackAll')}</span>
                 </button>
                 <div className="min-w-0 text-end">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#09090B] dark:text-white truncate max-w-[200px]">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#09090B] dark:text-white truncate max-w-[240px]">
                     <FolderOpen className="w-4 h-4 text-[#DC2626] shrink-0" />
                     <span className="truncate">
-                      {activeCustomFolder?.name || activeDeviceFolder?.folderName}
+                      {activeCustomFolder?.name || formatFriendlyDeviceFolderName(activeDeviceFolder, lang)}
                     </span>
                   </div>
-                  {activeDeviceFolder?.relativePath && (
-                    <p dir="ltr" className="text-[10px] text-[#71717A] truncate max-w-[220px]">
-                      {activeDeviceFolder.relativePath}
-                    </p>
-                  )}
                 </div>
               </div>
 
@@ -1856,15 +1898,15 @@ export function HomeHubView({
           ) : (
             /* Folders Overview: Custom Folders pinned at top + Real Discovered Device Folders */
             <div className="space-y-5">
-              {/* Pinned Custom Folders Section */}
+              {/* Pinned Custom Folders Section (Compact Horizontal Rows) */}
               {filteredCustomFolders.length > 0 && (
-                <div className="space-y-2.5">
-                  <h3 className="text-xs font-extrabold text-[#52525B] dark:text-[#A1A1AA] uppercase tracking-wide">
+                <div className="space-y-2">
+                  <h3 className="text-xs font-extrabold text-[#52525B] dark:text-[#A1A1AA] uppercase tracking-wide px-0.5">
                     {t('homeLibraryCustomFoldersLabel')}
                   </h3>
                   <div
                     data-testid="home-folders-grid"
-                    className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"
+                    className="grid grid-cols-1 md:grid-cols-2 gap-2.5"
                   >
                     {filteredCustomFolders.map((folder) => {
                       const stats = customFolderStatsById.get(folder.id) || {
@@ -1877,7 +1919,7 @@ export function HomeHubView({
                         <div
                           key={folder.id}
                           data-testid={`folder-card-${folder.id}`}
-                          className="ui-chrome group relative rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] hover:border-[#DC2626]/60 transition-colors flex flex-col"
+                          className="ui-chrome group relative min-h-[68px] p-3 rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] hover:border-[#DC2626]/60 transition-colors flex items-center gap-3 select-none"
                         >
                           <button
                             type="button"
@@ -1887,29 +1929,28 @@ export function HomeHubView({
                               resetAncestorUiScrollTop(homeRootRef.current);
                             }}
                             data-testid={`open-folder-${folder.id}`}
-                            className="w-full p-4 text-start flex flex-col items-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626] rounded-2xl"
+                            className="flex-1 min-w-0 flex items-center gap-3 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626] rounded-xl"
                           >
-                            <span className="w-10 h-10 rounded-xl bg-[#DC2626]/10 text-[#DC2626] flex items-center justify-center mb-3 group-hover:bg-[#DC2626] group-hover:text-white transition-colors">
+                            <span className="w-11 h-11 rounded-xl bg-[#DC2626]/12 text-[#DC2626] flex items-center justify-center shrink-0 group-hover:bg-[#DC2626] group-hover:text-white transition-colors">
                               <FolderOpen className="w-5 h-5" />
                             </span>
-                            <span className="text-sm font-extrabold text-[#09090B] dark:text-white truncate w-full">
-                              {folder.name}
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-sm font-extrabold text-[#09090B] dark:text-white truncate">
+                                {folder.name}
+                              </span>
+                              <FormatCountPills
+                                pdfCount={stats.pdf}
+                                docxCount={stats.docx}
+                                pptxCount={stats.pptx}
+                                compact
+                              />
                             </span>
-                            <span className="mt-1 text-[11px] text-[#52525B] dark:text-[#A1A1AA] tabular-nums">
-                              {stats.total} {t('filesWord')}
-                            </span>
-                            <FormatCountPills
-                              pdfCount={stats.pdf}
-                              docxCount={stats.docx}
-                              pptxCount={stats.pptx}
-                            />
                           </button>
 
-                          <div
-                            className={`absolute top-2.5 ${
-                              isRtl ? 'left-2.5' : 'right-2.5'
-                            } flex items-center gap-1`}
-                          >
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] font-black text-[#09090B] dark:text-white tabular-nums whitespace-nowrap">
+                              {stats.total} {t('filesWord')}
+                            </span>
                             <button
                               type="button"
                               data-testid={`rename-folder-btn-${folder.id}`}
@@ -1935,6 +1976,7 @@ export function HomeHubView({
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
+                            <RowChevron className="w-4 h-4 text-[#A1A1AA] shrink-0" />
                           </div>
                         </div>
                       );
@@ -1943,20 +1985,24 @@ export function HomeHubView({
                 </div>
               )}
 
-              {/* Real Discovered Android Device Folders */}
+              {/* Real Discovered Android Device Folders (Compact Horizontal Rows) */}
               {isScanningDevice && filteredDeviceFolders.length === 0 ? (
                 <div className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-10 flex items-center justify-center gap-3 text-xs font-bold text-[#52525B] dark:text-[#A1A1AA]">
                   <Loader2 className="w-4 h-4 animate-spin text-[#DC2626]" />
                   <span>{t('homeLibraryScanningLabel')}</span>
                 </div>
               ) : filteredDeviceFolders.length > 0 ? (
-                <div className="space-y-2.5">
-                  <h3 className="text-xs font-extrabold text-[#52525B] dark:text-[#A1A1AA] uppercase tracking-wide">
+                <div className="space-y-2">
+                  <h3
+                    data-scrollbar-top-anchor="true"
+                    data-testid="device-folders-section-header"
+                    className="text-xs font-extrabold text-[#52525B] dark:text-[#A1A1AA] uppercase tracking-wide px-0.5"
+                  >
                     {t('homeLibraryDeviceFoldersLabel')}
                   </h3>
                   <div
                     data-testid="device-folders-grid"
-                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+                    className="grid grid-cols-1 md:grid-cols-2 gap-2.5"
                   >
                     {filteredDeviceFolders.map((df) => {
                       const pdfCount = Number(df.counts?.pdf) || 0;
@@ -1964,6 +2010,7 @@ export function HomeHubView({
                         (Number(df.counts?.docx) || 0) + (Number(df.counts?.doc) || 0);
                       const pptxCount =
                         (Number(df.counts?.pptx) || 0) + (Number(df.counts?.ppt) || 0);
+                      const friendlyLabel = formatFriendlyDeviceFolderName(df, lang);
                       return (
                         <button
                           key={df.folderPath}
@@ -1974,31 +2021,33 @@ export function HomeHubView({
                             setActiveCustomFolderId(null);
                             resetAncestorUiScrollTop(homeRootRef.current);
                           }}
-                          className="ui-chrome group text-start rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] hover:border-[#DC2626]/60 p-4 transition-colors flex flex-col items-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
+                          className="ui-chrome group select-none text-start min-h-[68px] p-3 rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] hover:border-[#DC2626]/60 active:scale-[0.99] transition-all flex items-center gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
                         >
-                          <div className="w-full flex items-center justify-between gap-2 mb-2.5">
-                            <span className="w-10 h-10 rounded-xl bg-[#DC2626]/10 text-[#DC2626] flex items-center justify-center group-hover:bg-[#DC2626] group-hover:text-white transition-colors shrink-0">
-                              <Folder className="w-5 h-5" />
+                          {/* Start (Right in RTL): 44x44 crimson-tinted folder badge */}
+                          <span className="w-11 h-11 rounded-xl bg-[#DC2626]/12 text-[#DC2626] flex items-center justify-center shrink-0 group-hover:bg-[#DC2626] group-hover:text-white transition-colors">
+                            <Folder className="w-5 h-5" />
+                          </span>
+
+                          {/* Center: Friendly folder display name + inline format pills (no raw Android paths) */}
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-sm font-extrabold text-[#09090B] dark:text-white truncate">
+                              {friendlyLabel}
                             </span>
-                            <span className="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] font-black text-[#09090B] dark:text-white tabular-nums">
+                            <FormatCountPills
+                              pdfCount={pdfCount}
+                              docxCount={docxCount}
+                              pptxCount={pptxCount}
+                              compact
+                            />
+                          </span>
+
+                          {/* End (Left in RTL): Compact file count pill + chevron */}
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] font-black text-[#09090B] dark:text-white tabular-nums whitespace-nowrap">
                               {df.total} {t('filesWord')}
                             </span>
-                          </div>
-                          <span className="text-sm font-extrabold text-[#09090B] dark:text-white truncate w-full">
-                            {df.folderName}
+                            <RowChevron className="w-4 h-4 text-[#A1A1AA] group-hover:text-[#DC2626] transition-colors shrink-0" />
                           </span>
-                          <span
-                            dir="ltr"
-                            title={df.relativePath}
-                            className="mt-0.5 text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate w-full"
-                          >
-                            {df.relativePath}
-                          </span>
-                          <FormatCountPills
-                            pdfCount={pdfCount}
-                            docxCount={docxCount}
-                            pptxCount={pptxCount}
-                          />
                         </button>
                       );
                     })}

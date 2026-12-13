@@ -223,9 +223,9 @@ export const TRANSLATIONS = {
     scannerPreviewCrop: 'تحديد الزوايا الأربع',
 
     // Office Converter Tool
-    officeTabToPdf: 'Word / Excel ← PDF',
-    officeTabPdfToWord: 'PDF ← Word (.docx)',
-    officeTabPdfToPptx: 'PDF ← PowerPoint (.pptx)',
+    officeTabToPdf: 'أوفيس إلى PDF',
+    officeTabPdfToWord: 'PDF إلى Word',
+    officeTabPdfToPptx: 'PDF إلى PowerPoint',
     officeUploadDocxXlsx: 'ارفع ملف Word (.docx) أو Excel (.xlsx / .xls / .csv)',
     officeUploadPdf: 'ارفع ملف PDF للتحويل',
     officeIncludeHeader: "إضافة ترويسة Ahmed's Paper © أعلى صفحات الـ PDF",
@@ -1177,9 +1177,9 @@ export const TRANSLATIONS = {
     scannerPreviewCrop: '4-Corner Crop',
 
     // Office Converter Tool
-    officeTabToPdf: 'Word / Excel → PDF',
-    officeTabPdfToWord: 'PDF → Word (.docx)',
-    officeTabPdfToPptx: 'PDF → PowerPoint (.pptx)',
+    officeTabToPdf: 'Office to PDF',
+    officeTabPdfToWord: 'PDF to Word',
+    officeTabPdfToPptx: 'PDF to PowerPoint',
     officeUploadDocxXlsx: 'Upload Word (.docx) or Excel (.xlsx / .xls / .csv)',
     officeUploadPdf: 'Upload a PDF file to convert',
     officeIncludeHeader: "Include Ahmed's Paper © header on each PDF page",
