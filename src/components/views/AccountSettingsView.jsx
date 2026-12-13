@@ -613,10 +613,10 @@ export function AccountSettingsView({
                 <div className="flex items-center gap-2">
                   <Palette className="w-4 h-4 text-[#DC2626]" />
                   <h2 className="text-sm font-extrabold text-[#09090B] dark:text-white">
-                    {isEn ? 'App Theme (MIRVA 3 Themes)' : 'مظهر التطبيق (ثيمات ميرفا الثلاثة)'}
+                    {isEn ? 'App Theme' : 'مظهر التطبيق'}
                   </h2>
                 </div>
-                <div className="grid grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-2 gap-3">
                   {[
                     {
                       id: 'oled',
@@ -624,13 +624,6 @@ export function AccountSettingsView({
                       desc: '#000000',
                       icon: Sparkles,
                       swatch: 'bg-[#000000] border-white/25',
-                    },
-                    {
-                      id: 'dark',
-                      label: isEn ? 'Dark' : 'داكن',
-                      desc: '#0E1015',
-                      icon: Moon,
-                      swatch: 'bg-[#161922] border-white/20',
                     },
                     {
                       id: 'light',
@@ -641,20 +634,21 @@ export function AccountSettingsView({
                     },
                   ].map((opt) => {
                     const Icon = opt.icon;
-                    const active = settings.theme === opt.id;
+                    const active =
+                      opt.id === 'light' ? settings.theme === 'light' : settings.theme !== 'light';
                     return (
                       <button
                         key={opt.id}
                         type="button"
                         data-testid={`theme-option-${opt.id}`}
                         onClick={() => onUpdateSettings?.({ theme: opt.id })}
-                        className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-2 transition-all ${
+                        className={`p-3.5 rounded-2xl border text-center flex flex-col items-center gap-2 transition-all ${
                           active
                             ? 'border-[#DC2626] bg-[#DC2626]/10 text-[#DC2626]'
                             : 'border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] text-[#09090B] dark:text-white hover:border-[#DC2626]/50'
                         }`}
                       >
-                        <span className={`w-8 h-8 rounded-full border ${opt.swatch} flex items-center justify-center`}>
+                        <span className={`w-9 h-9 rounded-full border ${opt.swatch} flex items-center justify-center`}>
                           <Icon className={`w-4 h-4 ${opt.id === 'light' ? 'text-[#09090B]' : 'text-white'}`} />
                         </span>
                         <span className="text-xs font-extrabold">{opt.label}</span>
@@ -1321,23 +1315,53 @@ export function AccountSettingsView({
   }
 
   // =========================================================================
-  // ROOT SETTINGS SCREEN — 5 Clean Categorized Sub-Page Rows
+  // ROOT SETTINGS SCREEN — Crimson Brand Banner + 5 Clean Categorized Rows
   // =========================================================================
   const themeLabel =
-    settings.theme === 'oled'
+    settings.theme === 'light'
       ? isEn
+        ? 'Light'
+        : 'فاتح'
+      : isEn
         ? 'OLED'
-        : 'أسود OLED'
-      : settings.theme === 'light'
-        ? isEn
-          ? 'Light'
-          : 'فاتح'
-        : isEn
-          ? 'Dark'
-          : 'داكن';
+        : 'أسود OLED';
 
   return (
     <div data-testid="settings-root-hub" className="select-none space-y-4">
+      {/* Signature Crimson-Red Ahmed's Paper Brand Banner Card */}
+      <div
+        data-testid="settings-brand-banner"
+        className="relative overflow-hidden bg-gradient-to-l from-[#DC2626] to-[#991B1B] rounded-2xl p-4 shadow-lg text-white flex items-center gap-3.5"
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-10 -end-10 w-32 h-32 rounded-full bg-white/10 blur-2xl"
+        />
+        <div className="relative shrink-0 w-14 h-14 rounded-2xl bg-white/15 ring-1 ring-white/30 backdrop-blur-xs p-1.5 shadow-md flex items-center justify-center overflow-hidden">
+          <img
+            src={APP_ICON_URL}
+            alt="Ahmed's Paper"
+            className="w-full h-full object-cover rounded-xl"
+            draggable={false}
+          />
+        </div>
+        <div className="relative min-w-0 flex-1">
+          <h1
+            dir="ltr"
+            className={`text-xl font-black italic tracking-tight text-white leading-tight truncate ${
+              isRtl ? 'text-right' : 'text-left'
+            }`}
+          >
+            Ahmed&apos;s Paper
+          </h1>
+          <p className="mt-1 text-xs font-bold text-white/90 truncate">
+            {isEn
+              ? `Version v${APP_CURRENT_VERSION} • MIRVA Ecosystem`
+              : `الإصدار v${APP_CURRENT_VERSION} • منظومة MIRVA`}
+          </p>
+        </div>
+      </div>
+
       <div className="rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] divide-y divide-[#E5E7EB] dark:divide-[#222226] overflow-hidden">
         <SettingsCategoryRow
           icon={Palette}

@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   ArrowRight,
   ArrowLeft,
   ChevronDown,
   Moon,
   Sun,
-  Monitor,
   Check,
   Download,
   Search,
@@ -70,8 +70,15 @@ export function TopHeader({
     };
   }, [switcherOpen]);
 
-  const ThemeIcon =
-    themePreference === 'system' ? Monitor : resolvedTheme === 'dark' ? Sun : Moon;
+  const isNativePlatform = (() => {
+    try {
+      return Capacitor.isNativePlatform();
+    } catch {
+      return false;
+    }
+  })();
+
+  const ThemeIcon = resolvedTheme === 'dark' ? Sun : Moon;
   const themeLabel =
     resolvedTheme === 'dark' ? t('headerThemeLight') : t('headerThemeDark');
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
@@ -269,7 +276,7 @@ export function TopHeader({
                 <ThemeIcon className="w-4 h-4" />
               </button>
 
-              {!isInstalledApp && (
+              {!isNativePlatform && (
                 <button
                   type="button"
                   onClick={onOpenDownloadCenter}

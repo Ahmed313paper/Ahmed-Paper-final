@@ -244,13 +244,7 @@ export default function App() {
 
   const [settings, setSettings] = useState(() => loadSettings());
   const [resolvedTheme, setResolvedTheme] = useState(() =>
-    settings.theme === 'system'
-      ? getSystemPrefersDark()
-        ? 'dark'
-        : 'light'
-      : settings.theme === 'oled'
-        ? 'dark'
-        : settings.theme
+    settings.theme === 'light' ? 'light' : 'dark'
   );
 
   // Tool pins (Actions tab) & operation history (Account -> History)
@@ -491,46 +485,23 @@ export default function App() {
     document.title = i18nValue.t('appTitle');
   }, [lang, isRtl, i18nValue]);
 
-  // Sync theme preference ('oled' | 'dark' | 'light' | 'system') — MIRVA 3-Theme Support
+  // Sync theme preference ('oled' | 'light') — legacy 'dark' automatically migrates to 'oled'
   useEffect(() => {
-    const applyTheme = (mode) => {
-      const normalized =
-        mode === 'system'
-          ? getSystemPrefersDark()
-            ? 'dark'
-            : 'light'
-          : mode === 'oled' || mode === 'dark' || mode === 'light'
-            ? mode
-            : 'oled';
-      const isDarkLike = normalized === 'oled' || normalized === 'dark';
-      setResolvedTheme(isDarkLike ? 'dark' : 'light');
-      const root = document.documentElement;
-      if (isDarkLike) {
-        root.classList.add('dark');
-      } else {
-        root.classList.remove('dark');
-      }
-      if (normalized === 'oled') {
-        root.classList.add('theme-oled');
-      } else {
-        root.classList.remove('theme-oled');
-      }
-      const metaTheme = document.querySelector('meta[name="theme-color"]');
-      if (metaTheme) {
-        metaTheme.setAttribute(
-          'content',
-          normalized === 'oled' ? '#000000' : normalized === 'dark' ? '#0E1015' : '#FAFAFA'
-        );
-      }
-    };
-
-    applyTheme(settings.theme);
-
-    if (settings.theme !== 'system' || !window.matchMedia) return undefined;
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const listener = () => applyTheme('system');
-    mq.addEventListener?.('change', listener);
-    return () => mq.removeEventListener?.('change', listener);
+    const normalized = settings.theme === 'light' ? 'light' : 'oled';
+    const isOled = normalized === 'oled';
+    setResolvedTheme(isOled ? 'dark' : 'light');
+    const root = document.documentElement;
+    if (isOled) {
+      root.classList.add('dark');
+      root.classList.add('theme-oled');
+    } else {
+      root.classList.remove('dark');
+      root.classList.remove('theme-oled');
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isOled ? '#000000' : '#FAFAFA');
+    }
   }, [settings.theme]);
 
   const notify = useCallback((message, type = 'info', options = {}) => {
@@ -823,8 +794,7 @@ export default function App() {
   }, [activeToolId, activeReaderTabId, activeTab]);
 
   const handleCycleTheme = useCallback(() => {
-    const nextTheme =
-      settings.theme === 'oled' ? 'dark' : settings.theme === 'dark' ? 'light' : 'oled';
+    const nextTheme = settings.theme === 'light' ? 'oled' : 'light';
     handleUpdateSettings({ theme: nextTheme });
   }, [settings.theme, handleUpdateSettings]);
 

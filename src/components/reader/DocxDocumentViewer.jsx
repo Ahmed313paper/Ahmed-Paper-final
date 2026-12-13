@@ -26,6 +26,7 @@ import {
 import { useSaveGeneratedDocument } from '../../utils/pipelineContext.js';
 import { OfficePinchZoomViewport } from './OfficePinchZoomViewport.jsx';
 import { LaserOverlayCanvas, LASER_GLOW_COLORS } from './LaserOverlayCanvas.jsx';
+import { SmartRightScrollbar } from '../SmartRightScrollbar.jsx';
 
 const TONE_CLASS_MAP = {
   original: 'reader-tone-original',
@@ -656,6 +657,12 @@ export function DocxDocumentViewer({
             );
           }}
         </OfficePinchZoomViewport>
+
+        {/* Fast vertical side scrubber */}
+        <SmartRightScrollbar
+          scrollContainerRef={scrollElRef}
+          visible={status === 'ready' || status === 'fallback'}
+        />
       </div>
 
       {/* Ephemeral Vanishing Presentation Laser Pen Overlay */}

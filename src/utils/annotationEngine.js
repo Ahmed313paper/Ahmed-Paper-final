@@ -889,20 +889,52 @@ export function duplicateAnnotation(item) {
 /**
  * Prepares a copied clipboard object for pasting onto a target page (cross-page clipboard).
  */
-export function prepareClipboardObjectForPage(item, targetPageNumber) {
+export function prepareClipboardObjectForPage(
+  item,
+  targetPageNumber,
+  { centerWithOffset = true, staggerIndex = 0 } = {}
+) {
   if (!item) return null;
   const targetPage = Math.max(1, Number(targetPageNumber) || 1);
-  const samePage = Number(item.pageNumber) === targetPage;
+  // Strip any source page / identity metadata so paste NEVER targets or inherits the source page
+  const {
+    id: _omitId,
+    page: _omitPage,
+    pageNumber: _omitPageNumber,
+    locked: _omitLocked,
+    createdAt: _omitCreatedAt,
+    updatedAt: _omitUpdatedAt,
+    ...visualProps
+  } = item;
+
   const cloned = {
-    ...item,
+    ...visualProps,
     id: makeAnnotationId(item.type || 'ann'),
     pageNumber: targetPage,
     locked: false,
     createdAt: Date.now(),
+    updatedAt: Date.now(),
     ...(Array.isArray(item.points) ? { points: item.points.map((p) => ({ ...p })) } : {}),
     ...(Array.isArray(item.rects) ? { rects: item.rects.map((r) => ({ ...r })) } : {}),
   };
-  return samePage ? moveAnnotationByDelta(cloned, 0.032, 0.026) : cloned;
+
+  if (!centerWithOffset) {
+    return cloned;
+  }
+
+  // Position near the center of the active page with a subtle ~16px (+0.025, +0.02) offset
+  const step = Math.max(0, Number(staggerIndex) || 0) % 5;
+  const offsetX = 0.025 + step * 0.018;
+  const offsetY = 0.02 + step * 0.014;
+  const bounds = getAnnotationBounds(cloned);
+  if (bounds) {
+    const currCx = bounds.x + bounds.width / 2;
+    const currCy = bounds.y + bounds.height / 2;
+    const desiredCx = Math.min(0.88, 0.5 + offsetX);
+    const desiredCy = Math.min(0.88, 0.5 + offsetY);
+    return moveAnnotationByDelta(cloned, desiredCx - currCx, desiredCy - currCy);
+  }
+  return moveAnnotationByDelta(cloned, offsetX, offsetY);
 }
 
 /**

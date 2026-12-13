@@ -10,7 +10,7 @@ export const STORAGE_KEYS = {
 };
 
 export const DEFAULT_SETTINGS = {
-  theme: 'oled', // 'oled' | 'dark' | 'light' | 'system'
+  theme: 'oled', // 'oled' | 'light'
   language: 'ar', // 'ar' | 'en'
   defaultPaperSize: 'A4', // 'A4' | 'A3'
   defaultDirection: 'rtl', // 'rtl' | 'ltr'
@@ -49,8 +49,20 @@ export function loadSettings(storage) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ...DEFAULT_SETTINGS };
     }
+    const migratedTheme = parsed.theme === 'light' ? 'light' : 'oled';
+    // Persist automatic migration when legacy 'dark' or 'system' was stored
+    if (parsed.theme && parsed.theme !== migratedTheme) {
+      try {
+        store.setItem(
+          STORAGE_KEYS.SETTINGS,
+          JSON.stringify({ ...parsed, theme: migratedTheme })
+        );
+      } catch {
+        // Ignore storage write errors
+      }
+    }
     return {
-      theme: ['oled', 'dark', 'light', 'system'].includes(parsed.theme) ? parsed.theme : 'oled',
+      theme: migratedTheme,
       language: ['ar', 'en'].includes(parsed.language) ? parsed.language : 'ar',
       defaultPaperSize: ['A4', 'A3'].includes(parsed.defaultPaperSize)
         ? parsed.defaultPaperSize
@@ -77,7 +89,11 @@ export function loadSettings(storage) {
 
 export function saveSettings(settings, storage) {
   const store = safeGetStorage(storage);
-  const merged = { ...DEFAULT_SETTINGS, ...settings };
+  const rawMerged = { ...DEFAULT_SETTINGS, ...settings };
+  const merged = {
+    ...rawMerged,
+    theme: rawMerged.theme === 'light' ? 'light' : 'oled',
+  };
   if (store) {
     try {
       store.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(merged));

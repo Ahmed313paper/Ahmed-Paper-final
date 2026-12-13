@@ -1550,10 +1550,58 @@ export default function FocusPdfReader({
     [commitAnnotations]
   );
 
+  const pasteStaggerRef = useRef({ page: 0, count: 0 });
+
+  const resolveCurrentlyVisiblePage = useCallback(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return currentPageRef.current || currentPage || 1;
+    const containerRect = container.getBoundingClientRect();
+    const centerY = containerRect.top + containerRect.height / 2;
+
+    let bestPage = currentPageRef.current || currentPage || 1;
+    let maxVisibleRatio = -1;
+
+    const pageEls = container.querySelectorAll('[data-reader-page]');
+    for (const el of pageEls) {
+      const pageNum = Number(el.getAttribute('data-reader-page'));
+      if (!pageNum) continue;
+      const r = el.getBoundingClientRect();
+      const visibleTop = Math.max(r.top, containerRect.top);
+      const visibleBottom = Math.min(r.bottom, containerRect.bottom);
+      const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+      const ratio = visibleHeight / Math.max(1, r.height);
+
+      if (r.top <= centerY && r.bottom >= centerY) {
+        return pageNum;
+      }
+      if (ratio > maxVisibleRatio) {
+        maxVisibleRatio = ratio;
+        bestPage = pageNum;
+      }
+    }
+    return bestPage;
+  }, [currentPage]);
+
   const handleCopyAnnotation = useCallback(
     (item) => {
       if (!item) return;
-      setClipboardItem(item);
+      // Store purely visual properties independently of source page so pasting never targets source page
+      const {
+        id: _omitId,
+        page: _omitPage,
+        pageNumber: _omitPageNumber,
+        locked: _omitLocked,
+        createdAt: _omitCreatedAt,
+        updatedAt: _omitUpdatedAt,
+        ...visualProps
+      } = item;
+      const snapshot = {
+        ...visualProps,
+        ...(Array.isArray(item.points) ? { points: item.points.map((p) => ({ ...p })) } : {}),
+        ...(Array.isArray(item.rects) ? { rects: item.rects.map((r) => ({ ...r })) } : {}),
+      };
+      setClipboardItem(snapshot);
+      pasteStaggerRef.current = { page: 0, count: 0 };
       triggerHaptic(8);
       onNotify?.(t('editObjectCopiedToast'), 'info');
     },
@@ -1562,14 +1610,28 @@ export default function FocusPdfReader({
 
   const handlePasteClipboard = useCallback(() => {
     if (!clipboardItem) return;
-    const pasted = prepareClipboardObjectForPage(clipboardItem, currentPage || 1);
+    const targetPage = Math.max(1, resolveCurrentlyVisiblePage() || currentPageRef.current || currentPage || 1);
+    const prevStagger = pasteStaggerRef.current;
+    const nextCount = prevStagger.page === targetPage ? prevStagger.count + 1 : 0;
+    pasteStaggerRef.current = { page: targetPage, count: nextCount };
+
+    const pasted = prepareClipboardObjectForPage(clipboardItem, targetPage, {
+      centerWithOffset: true,
+      staggerIndex: nextCount,
+    });
     if (!pasted) return;
+
+    // Keep reader firmly anchored on the active page without jumping back to source page
+    currentPageRef.current = targetPage;
+    if (currentPage !== targetPage) {
+      setCurrentPage(targetPage);
+    }
     commitAnnotations((prev) => [...prev, pasted]);
     setActiveTool('select');
     setSelectedAnnotationId(pasted.id);
     triggerHaptic(10);
     onNotify?.(t('editObjectPastedToast'), 'success');
-  }, [clipboardItem, currentPage, commitAnnotations, onNotify, t]);
+  }, [clipboardItem, currentPage, resolveCurrentlyVisiblePage, commitAnnotations, onNotify, t]);
 
   const handleReorderLayer = useCallback(
     (annotationId, direction) => {
@@ -1644,36 +1706,6 @@ export default function FocusPdfReader({
     },
     [commitAnnotations, currentPage, selectedAnnotationId]
   );
-
-  const resolveCurrentlyVisiblePage = useCallback(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return currentPageRef.current || currentPage || 1;
-    const containerRect = container.getBoundingClientRect();
-    const centerY = containerRect.top + containerRect.height / 2;
-
-    let bestPage = currentPageRef.current || currentPage || 1;
-    let maxVisibleRatio = -1;
-
-    const pageEls = container.querySelectorAll('[data-reader-page]');
-    for (const el of pageEls) {
-      const pageNum = Number(el.getAttribute('data-reader-page'));
-      if (!pageNum) continue;
-      const r = el.getBoundingClientRect();
-      const visibleTop = Math.max(r.top, containerRect.top);
-      const visibleBottom = Math.min(r.bottom, containerRect.bottom);
-      const visibleHeight = Math.max(0, visibleBottom - visibleTop);
-      const ratio = visibleHeight / Math.max(1, r.height);
-
-      if (r.top <= centerY && r.bottom >= centerY) {
-        return pageNum;
-      }
-      if (ratio > maxVisibleRatio) {
-        maxVisibleRatio = ratio;
-        bestPage = pageNum;
-      }
-    }
-    return bestPage;
-  }, [currentPage]);
 
   const handleInsertImage = useCallback(
     ({ dataUrl, aspectRatio = 1.4, label = '', isStamp = false }) => {
@@ -2160,7 +2192,9 @@ export default function FocusPdfReader({
 
       if (actionId === 'paste') {
         if (clipboardItem) {
-          const cloned = prepareClipboardObjectForPage(clipboardItem, ctx.pageNumber);
+          const cloned = prepareClipboardObjectForPage(clipboardItem, ctx.pageNumber, {
+            centerWithOffset: false,
+          });
           if (cloned) {
             const bounds = getAnnotationBounds(cloned);
             let placed = cloned;
@@ -4507,6 +4541,7 @@ export default function FocusPdfReader({
               />
             ) : (
               <PptxDocumentViewer
+                docKey={activeTab.id || activeTab.name}
                 bytes={activeTab.bytes}
                 fileName={activeTab.name}
                 initialSlide={activeTab.currentPage || 1}
@@ -4787,31 +4822,6 @@ export default function FocusPdfReader({
                 onSelectTone={handleSelectTone}
                 onClose={() => setToneOpen(false)}
               />
-            </div>
-          )}
-
-          {/* Physical dir="ltr" Horizontal Page Scrubber Bar (MIRVA Capacitor Principle #3) */}
-          {pageCount > 1 && (
-            <div
-              dir="ltr"
-              data-testid="reader-horizontal-scrubber"
-              className="pointer-events-auto w-full max-w-[388px] rounded-full bg-[#111114]/92 border border-white/14 backdrop-blur-xl shadow-lg px-3.5 py-1.5 flex items-center gap-2.5 text-white"
-            >
-              <span className="text-[11px] font-mono font-bold tabular-nums text-white/85 min-w-[2rem]">
-                {currentPage}
-              </span>
-              <input
-                type="range"
-                min={1}
-                max={pageCount}
-                value={Math.min(pageCount, Math.max(1, currentPage))}
-                onChange={(e) => jumpToPage(Number(e.target.value))}
-                aria-label={lang === 'ar' ? 'شريط التنقل السريع بين الصفحات' : 'Page scrubber'}
-                className="flex-1 accent-[#DC2626] h-1.5 rounded-full cursor-pointer"
-              />
-              <span className="text-[11px] font-mono font-bold tabular-nums text-white/65 min-w-[2rem] text-right">
-                {pageCount}
-              </span>
             </div>
           )}
 

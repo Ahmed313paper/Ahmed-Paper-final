@@ -1,13 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ChevronLeft,
-  ChevronRight,
   FileDown,
   LayoutGrid,
   Loader2,
-  Maximize2,
-  Minimize2,
   Sparkles,
   X,
   ZoomIn,
@@ -21,6 +17,7 @@ import {
 } from '../../utils/officeViewportMath.js';
 import { exportPptxToVisualPdf } from '../../utils/officePdfExport.js';
 import { useSaveGeneratedDocument } from '../../utils/pipelineContext.js';
+import { SmartRightScrollbar } from '../SmartRightScrollbar.jsx';
 import { OfficePinchZoomViewport } from './OfficePinchZoomViewport.jsx';
 import { PptxSlideContent } from './PptxSlideContent.jsx';
 import { LaserOverlayCanvas, LASER_GLOW_COLORS } from './LaserOverlayCanvas.jsx';
@@ -33,58 +30,56 @@ const TONE_CLASS_MAP = {
   'oled-dark': 'reader-tone-smart-dark',
 };
 
-function PptxSlideCard({
+const PptxVerticalPageCard = React.memo(function PptxVerticalPageCard({
   deck,
   slideNumber,
-  isVisible,
+  totalSlides,
+  shouldLoad,
   slideWidth = 1280,
   slideHeight = 720,
   targetWidthPx,
   paperToneClass,
   searchQuery,
+  registerRef,
 }) {
   const [slide, setSlide] = useState(null);
   const cardRef = useRef(null);
+  const loadedDeckRef = useRef(null);
+
   const safeSlideW = Math.max(320, Number(slideWidth) || 1280);
   const safeSlideH = Math.max(180, Number(slideHeight) || 720);
-  const [scale, setScale] = useState(() =>
-    targetWidthPx > 0 ? targetWidthPx / safeSlideW : 0.3
-  );
+
+  // Enforce Xodo-style crisp 16:9 page card frame; fit native slide content cleanly inside
+  const pageFrameW = Math.max(240, Number(targetWidthPx) || 360);
+  const pageFrameH = Math.round((pageFrameW * 9) / 16);
+  const scale = Math.min(pageFrameW / safeSlideW, pageFrameH / safeSlideH);
+  const offsetX = Math.max(0, (pageFrameW - safeSlideW * scale) / 2);
+  const offsetY = Math.max(0, (pageFrameH - safeSlideH * scale) / 2);
 
   useEffect(() => {
-    const el = cardRef.current;
-    if (!el) return undefined;
-
-    const updateFromWidth = (w) => {
-      if (w > 0) setScale(w / safeSlideW);
-    };
-
-    updateFromWidth(el.clientWidth || el.getBoundingClientRect().width || targetWidthPx);
-
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = entry.contentRect.width;
-        if (w > 0) updateFromWidth(w);
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [safeSlideW, targetWidthPx]);
+    registerRef?.(slideNumber, cardRef.current);
+    return () => registerRef?.(slideNumber, null);
+  }, [slideNumber, registerRef]);
 
   useEffect(() => {
-    if (!deck || !isVisible) return undefined;
+    if (!deck || !shouldLoad) return undefined;
+    if (loadedDeckRef.current === deck && slide) return undefined;
+
     let cancelled = false;
-    setSlide(null);
     deck
       .loadSlide(slideNumber)
       .then((model) => {
-        if (!cancelled) setSlide(model);
+        if (!cancelled && model) {
+          loadedDeckRef.current = deck;
+          setSlide(model);
+        }
       })
       .catch(() => {});
+
     return () => {
       cancelled = true;
     };
-  }, [deck, slideNumber, isVisible]);
+  }, [deck, slideNumber, shouldLoad, slide]);
 
   return (
     <div
@@ -94,20 +89,20 @@ function PptxSlideCard({
       data-slide-height={safeSlideH}
       data-testid={`pptx-slide-${slideNumber}`}
       style={{
-        width: targetWidthPx ? `${targetWidthPx}px` : '100%',
-        aspectRatio: `${safeSlideW} / ${safeSlideH}`,
+        width: `${pageFrameW}px`,
+        height: `${pageFrameH}px`,
         position: 'relative',
         overflow: 'hidden',
       }}
-      className={`rounded-xl shadow-xl border border-black/10 dark:border-white/10 bg-white ${paperToneClass}`}
+      className={`aspect-video shrink-0 rounded-xl shadow-xl border border-black/15 dark:border-white/12 bg-white ${paperToneClass}`}
     >
       <div
         dir="ltr"
         data-testid={`pptx-stage-${slideNumber}`}
         style={{
           position: 'absolute',
-          top: 0,
-          left: 0,
+          top: `${offsetY}px`,
+          left: `${offsetX}px`,
           width: `${safeSlideW}px`,
           height: `${safeSlideH}px`,
           minHeight: `${safeSlideH}px`,
@@ -119,33 +114,44 @@ function PptxSlideCard({
         }}
         className="bg-white"
       >
-        {!isVisible || !slide ? (
+        {!slide ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-zinc-100 dark:bg-zinc-900 text-zinc-400">
             <Loader2 className="w-6 h-6 animate-spin text-[#DC2626]" />
-            <span className="text-xs font-mono font-bold">Slide {slideNumber}</span>
+            <span className="text-xs font-mono font-bold">
+              {slideNumber} / {totalSlides}
+            </span>
           </div>
         ) : (
           <PptxSlideContent
             slide={slide}
             slideNumber={slideNumber}
             searchQuery={searchQuery}
-            showSlideNumberChip
+            showSlideNumberChip={false}
           />
         )}
       </div>
+
+      {/* Subtle Xodo-style Page Badge (1 / 15) */}
+      <div
+        dir="ltr"
+        data-testid={`pptx-page-badge-${slideNumber}`}
+        className="pointer-events-none select-none absolute bottom-2 right-2.5 z-10 px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-white text-[10px] font-mono font-bold tabular-nums shadow"
+      >
+        {slideNumber} / {totalSlides}
+      </div>
     </div>
   );
-}
+});
 
 /**
- * Ahmed's Paper V4.0 — Lightweight Slide-by-Slide Virtual PPTX Engine
- * - Lazy JSZip archive indexing: parses & mounts ONLY active slide + prefetches [current - 1, current + 1]
- * - Preserves original slide aspect ratio (16:9 or 4:3), Arabic RTL text, bullets, tables & images
- * - Smooth horizontal swipe & tap-edge navigation, physical dir="ltr" pinch-to-zoom viewport
- * - Quick Slide Navigator Grid Sheet (z-[110]) for instant multi-slide jumping
+ * Ahmed's Paper V4.0 — Xodo-Style Continuous 16:9 Vertical PPTX Document Reader
+ * - Parses ZIP/XML strictly once per opened document ID/bytes (zero re-render loading flicker loop)
+ * - Renders slides as a crisp 16:9 continuous vertical page stack with 16px gaps (no slideshow animations/arrows)
+ * - Supports pinch-to-zoom, Page Grid Navigator jump sheet (z-[110]), and SmartRightScrollbar
  * - Revokes all created object URLs cleanly on unmount
  */
 export function PptxDocumentViewer({
+  docKey = '',
   bytes,
   fileName = 'presentation.pptx',
   initialSlide = 1,
@@ -160,29 +166,52 @@ export function PptxDocumentViewer({
   onSlideChange,
   onNotify,
 }) {
-  const { lang, isRtl } = useI18n();
+  const { lang } = useI18n();
   const isEn = lang === 'en';
   const { saveGeneratedOutput } = useSaveGeneratedDocument();
 
   const viewportRef = useRef(null);
   const scrollElRef = useRef(null);
-  const swipeTouchRef = useRef(null);
+  const slideCardRefs = useRef(new Map());
+
+  // Stable refs decouple parent callbacks & initialSlide from ZIP parsing effect (prevents infinite reload loop)
+  const initialSlideRef = useRef(initialSlide);
+  initialSlideRef.current = initialSlide;
+  const isEnRef = useRef(isEn);
+  isEnRef.current = isEn;
+  const onPageCountResolvedRef = useRef(onPageCountResolved);
+  onPageCountResolvedRef.current = onPageCountResolved;
+  const onSlideChangeRef = useRef(onSlideChange);
+  onSlideChangeRef.current = onSlideChange;
+
+  const currentSlideRef = useRef(Math.max(1, Number(initialSlide) || 1));
 
   const [deck, setDeck] = useState(null);
   const [status, setStatus] = useState('loading');
   const [errorMsg, setErrorMsg] = useState('');
   const [currentSlide, setCurrentSlide] = useState(() => Math.max(1, Number(initialSlide) || 1));
-  const [presentationMode, setPresentationMode] = useState(false);
+  const [loadedWindow, setLoadedWindow] = useState(() => new Set([1, 2, 3, 4]));
   const [navigatorOpen, setNavigatorOpen] = useState(false);
   const [slideSnippets, setSlideSnippets] = useState({});
   const [zoom, setZoom] = useState(OFFICE_MIN_ZOOM);
   const [exportProgress, setExportProgress] = useState(null);
 
+  const effectiveDocKey = docKey || `${fileName}:${bytes?.byteLength || 0}`;
+
+  const registerSlideCardRef = useCallback((slideNum, el) => {
+    if (el) slideCardRefs.current.set(slideNum, el);
+    else slideCardRefs.current.delete(slideNum);
+  }, []);
+
+  // Parse PPTX archive strictly ONCE per opened document key/bytes
   useEffect(() => {
+    if (!bytes) return undefined;
     let cancelled = false;
     let openedDeck = null;
+
     setStatus('loading');
     setErrorMsg('');
+    setDeck(null);
     setZoom(OFFICE_MIN_ZOOM);
     setSlideSnippets({});
 
@@ -193,18 +222,37 @@ export function PptxDocumentViewer({
           return;
         }
         openedDeck = d;
-        const startSlide = Math.max(1, Math.min(d.slideCount || 1, Number(initialSlide) || 1));
+        const startSlide = Math.max(
+          1,
+          Math.min(d.slideCount || 1, Number(initialSlideRef.current) || 1)
+        );
+        currentSlideRef.current = startSlide;
+        const initialLoaded = new Set();
+        for (let s = Math.max(1, startSlide - 2); s <= Math.min(d.slideCount, startSlide + 4); s += 1) {
+          initialLoaded.add(s);
+        }
+        setLoadedWindow(initialLoaded);
         setDeck(d);
         setCurrentSlide(startSlide);
         setStatus('ready');
-        onPageCountResolved?.(d.slideCount);
-        onSlideChange?.(startSlide, d.slideCount);
+        onPageCountResolvedRef.current?.(d.slideCount);
+        onSlideChangeRef.current?.(startSlide, d.slideCount);
+
+        // Scroll to restored slide if starting beyond slide 1
+        if (startSlide > 1) {
+          window.requestAnimationFrame(() => {
+            const targetEl = slideCardRefs.current.get(startSlide);
+            if (targetEl) {
+              targetEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+            }
+          });
+        }
       })
       .catch(() => {
         if (!cancelled) {
           setStatus('error');
           setErrorMsg(
-            isEn
+            isEnRef.current
               ? 'Could not open this PowerPoint presentation. It may be corrupted or encrypted.'
               : 'تعذّر فتح عرض PowerPoint هذا — قد يكون تالفاً أو محمياً بكلمة مرور.'
           );
@@ -215,42 +263,79 @@ export function PptxDocumentViewer({
       cancelled = true;
       if (openedDeck) openedDeck.revokeAll();
     };
-  }, [bytes, isEn, initialSlide, onPageCountResolved, onSlideChange]);
+  }, [effectiveDocKey, bytes]);
 
-  // On-demand prefetch strictly for [currentSlide - 1, currentSlide, currentSlide + 1]
+  // Continuous scroll tracking + lazy slide preloading (never unmounts already-parsed slides)
   useEffect(() => {
-    if (!deck || status !== 'ready') return undefined;
-    let cancelled = false;
-    const targets = [
-      currentSlide,
-      currentSlide > 1 ? currentSlide - 1 : null,
-      currentSlide < deck.slideCount ? currentSlide + 1 : null,
-    ].filter(Boolean);
+    if (status !== 'ready' || !deck) return undefined;
+    const container = scrollElRef.current;
+    if (!container) return undefined;
 
-    targets.forEach((slideNum) => {
-      deck
-        .loadSlide(slideNum)
-        .then((model) => {
-          if (cancelled || !model) return;
-          const preview = String(model.plainText || '').replace(/\s+/g, ' ').trim().slice(0, 72);
-          setSlideSnippets((prev) =>
-            prev[slideNum] === preview ? prev : { ...prev, [slideNum]: preview }
-          );
-        })
-        .catch(() => {});
-    });
+    let rafId = null;
+    const computeVisible = () => {
+      rafId = null;
+      const cRect = container.getBoundingClientRect();
+      const midY = cRect.top + cRect.height * 0.45;
+      let bestSlide = currentSlideRef.current || 1;
+      let bestDist = Infinity;
+      const nearSet = [];
+
+      slideCardRefs.current.forEach((el, slideNum) => {
+        const r = el.getBoundingClientRect();
+        if (r.bottom >= cRect.top - 900 && r.top <= cRect.bottom + 900) {
+          nearSet.push(slideNum);
+        }
+        const center = r.top + r.height / 2;
+        const dist = Math.abs(center - midY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestSlide = slideNum;
+        }
+      });
+
+      if (nearSet.length > 0) {
+        setLoadedWindow((prev) => {
+          let changed = false;
+          for (const n of nearSet) {
+            if (!prev.has(n)) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) return prev;
+          const next = new Set(prev);
+          nearSet.forEach((n) => next.add(n));
+          return next;
+        });
+      }
+
+      if (bestSlide !== currentSlideRef.current) {
+        currentSlideRef.current = bestSlide;
+        setCurrentSlide(bestSlide);
+        onSlideChangeRef.current?.(bestSlide, deck.slideCount);
+      }
+    };
+
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(computeVisible);
+    };
+
+    container.addEventListener('scroll', onScroll, { passive: true });
+    computeVisible();
 
     return () => {
-      cancelled = true;
+      container.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [deck, status, currentSlide]);
+  }, [status, deck]);
 
-  // Lazily populate preview titles when Slide Navigator Grid opens
+  // Lazily populate preview titles when Page Grid Navigator opens
   useEffect(() => {
     if (!navigatorOpen || !deck) return undefined;
     let cancelled = false;
     const loadBatch = async () => {
-      const limit = Math.min(deck.slideCount, 40);
+      const limit = Math.min(deck.slideCount, 50);
       for (let s = 1; s <= limit; s += 1) {
         if (cancelled) return;
         try {
@@ -271,62 +356,38 @@ export function PptxDocumentViewer({
     };
   }, [navigatorOpen, deck]);
 
-  const goToSlide = useCallback(
+  const jumpToSlide = useCallback(
     (target) => {
       if (!deck) return;
       const clamped = Math.max(1, Math.min(deck.slideCount, target));
+      currentSlideRef.current = clamped;
       setCurrentSlide(clamped);
-      onSlideChange?.(clamped, deck.slideCount);
+      setLoadedWindow((prev) => {
+        const next = new Set(prev);
+        for (let s = Math.max(1, clamped - 2); s <= Math.min(deck.slideCount, clamped + 3); s += 1) {
+          next.add(s);
+        }
+        return next;
+      });
+      onSlideChangeRef.current?.(clamped, deck.slideCount);
+
+      const el = slideCardRefs.current.get(clamped);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     },
-    [deck, onSlideChange]
+    [deck]
   );
 
-  // Keyboard navigation
+  // Close Slide Navigator Grid on Escape
   useEffect(() => {
-    if (!deck || status !== 'ready') return undefined;
+    if (!navigatorOpen) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape' && navigatorOpen) {
-        setNavigatorOpen(false);
-        return;
-      }
-      if (e.key === 'ArrowRight') {
-        goToSlide(isRtl ? currentSlide - 1 : currentSlide + 1);
-      } else if (e.key === 'ArrowLeft') {
-        goToSlide(isRtl ? currentSlide + 1 : currentSlide - 1);
-      }
+      if (e.key === 'Escape') setNavigatorOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [deck, status, navigatorOpen, isRtl, currentSlide, goToSlide]);
-
-  // Touch horizontal swipe navigation when at 1.0x fit-width
-  const handleStageTouchStart = (e) => {
-    if (zoom > OFFICE_MIN_ZOOM + 0.03 || e.touches.length !== 1 || laserActive) {
-      swipeTouchRef.current = null;
-      return;
-    }
-    const t = e.touches[0];
-    swipeTouchRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
-  };
-
-  const handleStageTouchEnd = (e) => {
-    const start = swipeTouchRef.current;
-    swipeTouchRef.current = null;
-    if (!start || zoom > OFFICE_MIN_ZOOM + 0.03 || e.changedTouches.length !== 1 || laserActive) {
-      return;
-    }
-    const end = e.changedTouches[0];
-    const dx = end.clientX - start.x;
-    const dy = end.clientY - start.y;
-    const dt = Date.now() - start.time;
-    if (dt < 500 && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-      if (dx < 0) {
-        goToSlide(isRtl ? currentSlide - 1 : currentSlide + 1);
-      } else {
-        goToSlide(isRtl ? currentSlide + 1 : currentSlide - 1);
-      }
-    }
-  };
+  }, [navigatorOpen]);
 
   const handleSaveAsPdf = async () => {
     if (!bytes || exportProgress) return;
@@ -363,13 +424,18 @@ export function PptxDocumentViewer({
     [paperTone]
   );
 
+  const slideNumbers = useMemo(() => {
+    if (!deck || !deck.slideCount) return [];
+    return Array.from({ length: deck.slideCount }, (_, idx) => idx + 1);
+  }, [deck]);
+
   return (
     <div
       data-testid="pptx-document-viewer"
       className="relative flex-1 min-h-0 flex flex-col bg-[#18181B] dark:bg-[#050507] overflow-hidden"
     >
-      {/* Compact PPTX Toolbar */}
-      <div className="shrink-0 relative z-20 isolate pointer-events-auto flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 border-b border-white/10 bg-[#111114] text-white">
+      {/* Compact Xodo-Style PPTX Toolbar (no slideshow arrows/animations) */}
+      <div className="shrink-0 relative z-20 isolate pointer-events-auto select-none flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 border-b border-white/10 bg-[#111114] text-white">
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span className="px-2 py-0.5 rounded-md bg-[#EA580C]/20 text-[#FB923C] text-[10px] font-extrabold tracking-wide whitespace-nowrap">
             PPTX
@@ -379,7 +445,7 @@ export function PptxDocumentViewer({
               type="button"
               onClick={() => setNavigatorOpen(true)}
               data-testid="pptx-slide-grid-btn"
-              className="h-7 px-2 rounded-lg border border-white/15 hover:border-[#DC2626] inline-flex items-center gap-1.5 text-xs font-mono font-bold tabular-nums text-white/90 transition-colors"
+              className="h-7 px-2.5 rounded-lg border border-white/15 hover:border-[#DC2626] inline-flex items-center gap-1.5 text-xs font-mono font-bold tabular-nums text-white/90 transition-colors"
             >
               <LayoutGrid className="w-3.5 h-3.5 text-[#FB923C]" />
               <span dir="ltr">
@@ -390,29 +456,6 @@ export function PptxDocumentViewer({
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {deck && (
-            <div dir="ltr" className="inline-flex items-center gap-1">
-              <button
-                type="button"
-                disabled={currentSlide <= 1}
-                onClick={() => goToSlide(currentSlide - 1)}
-                aria-label={isEn ? 'Previous Slide' : 'الشريحة السابقة'}
-                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/15 inline-flex items-center justify-center shrink-0 disabled:opacity-40"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                disabled={currentSlide >= deck.slideCount}
-                onClick={() => goToSlide(currentSlide + 1)}
-                aria-label={isEn ? 'Next Slide' : 'الشريحة التالية'}
-                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/15 inline-flex items-center justify-center shrink-0 disabled:opacity-40"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
           <button
             type="button"
             disabled={zoom <= OFFICE_MIN_ZOOM + 0.01}
@@ -439,35 +482,6 @@ export function PptxDocumentViewer({
             className="hidden sm:inline-flex w-8 h-8 rounded-lg border border-white/15 items-center justify-center disabled:opacity-35"
           >
             <ZoomIn className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setPresentationMode((v) => !v);
-              setZoom(OFFICE_MIN_ZOOM);
-            }}
-            data-testid="pptx-presentation-toggle"
-            className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
-              presentationMode
-                ? 'bg-[#EA580C] text-white'
-                : 'border border-white/15 text-white'
-            }`}
-          >
-            {presentationMode ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden sm:inline">
-              {presentationMode
-                ? isEn
-                  ? 'Fit Width'
-                  : 'ملاءمة العرض'
-                : isEn
-                  ? 'Present'
-                  : 'وضع العرض'}
-            </span>
           </button>
 
           {typeof onToggleLaser === 'function' && (
@@ -576,94 +590,49 @@ export function PptxDocumentViewer({
         </div>
       )}
 
-      {/* Slide-by-Slide Virtualized Stage (mounts strictly active slide, prefetches ±1) */}
+      {/* Xodo-Style Continuous Vertical 16:9 Page Stack */}
       {status === 'ready' && deck && (
-        <div
-          dir="ltr"
-          className="relative flex-1 min-h-0 flex flex-col"
-          onTouchStart={handleStageTouchStart}
-          onTouchEnd={handleStageTouchEnd}
-        >
+        <div dir="ltr" className="relative flex-1 min-h-0 flex flex-col">
           <OfficePinchZoomViewport
             ref={viewportRef}
             scrollElementRef={scrollElRef}
             zoom={zoom}
             onZoomChange={setZoom}
-            centerContent
+            centerContent={false}
             testId="pptx-pinch-viewport"
           >
-            {({ availableWidth, availableHeight, displayWidth }) => {
-              const slideAspect = (deck.slideWidth || 1280) / Math.max(1, deck.slideHeight || 720);
-              const fitW = Math.min(availableWidth, Math.max(240, availableHeight * slideAspect));
-              const targetWidthPx = presentationMode
-                ? Math.max(240, fitW * zoom)
-                : Math.max(240, displayWidth);
-
+            {({ displayWidth }) => {
+              const targetWidthPx = Math.max(240, Math.round(displayWidth));
               return (
-                <PptxSlideCard
-                  deck={deck}
-                  slideNumber={currentSlide}
-                  isVisible
-                  slideWidth={deck.slideWidth}
-                  slideHeight={deck.slideHeight}
-                  targetWidthPx={targetWidthPx}
-                  paperToneClass={paperToneClass}
-                  searchQuery={searchQuery}
-                />
+                <div
+                  data-testid="pptx-vertical-stack"
+                  className="flex flex-col items-center gap-4 pb-8"
+                >
+                  {slideNumbers.map((slideNum) => (
+                    <PptxVerticalPageCard
+                      key={slideNum}
+                      deck={deck}
+                      slideNumber={slideNum}
+                      totalSlides={deck.slideCount}
+                      shouldLoad={loadedWindow.has(slideNum)}
+                      slideWidth={deck.slideWidth}
+                      slideHeight={deck.slideHeight}
+                      targetWidthPx={targetWidthPx}
+                      paperToneClass={paperToneClass}
+                      searchQuery={searchQuery}
+                      registerRef={registerSlideCardRef}
+                    />
+                  ))}
+                </div>
               );
             }}
           </OfficePinchZoomViewport>
 
-          {/* Subtle Tap-Edge Slide Steppers */}
-          {deck.slideCount > 1 && zoom <= OFFICE_MIN_ZOOM + 0.03 && !laserActive && (
-            <>
-              <button
-                type="button"
-                disabled={currentSlide <= 1}
-                onClick={() => goToSlide(currentSlide - 1)}
-                aria-label={isEn ? 'Previous Slide' : 'الشريحة السابقة'}
-                data-testid="pptx-edge-prev"
-                className="absolute left-2 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center disabled:opacity-20 transition-opacity"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-              <button
-                type="button"
-                disabled={currentSlide >= deck.slideCount}
-                onClick={() => goToSlide(currentSlide + 1)}
-                aria-label={isEn ? 'Next Slide' : 'الشريحة التالية'}
-                data-testid="pptx-edge-next"
-                className="absolute right-2 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center disabled:opacity-20 transition-opacity"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            </>
-          )}
-
-          {/* Physical dir="ltr" Bottom Slide Scrubber */}
-          {deck.slideCount > 1 && (
-            <div
-              dir="ltr"
-              data-testid="pptx-slide-scrubber"
-              className="shrink-0 px-3 py-2 bg-[#111114]/95 border-t border-white/10 flex items-center gap-3 text-white"
-            >
-              <span className="text-[11px] font-mono font-bold tabular-nums text-white/75 min-w-[2.25rem]">
-                {currentSlide}
-              </span>
-              <input
-                type="range"
-                min={1}
-                max={deck.slideCount}
-                value={currentSlide}
-                onChange={(e) => goToSlide(Number(e.target.value))}
-                aria-label={isEn ? 'Slide scrubber' : 'شريط التنقل بين الشرائح'}
-                className="flex-1 accent-[#DC2626] h-1.5 rounded-full cursor-pointer"
-              />
-              <span className="text-[11px] font-mono font-bold tabular-nums text-white/75 min-w-[2.25rem] text-right">
-                {deck.slideCount}
-              </span>
-            </div>
-          )}
+          {/* Fast vertical side scrubber */}
+          <SmartRightScrollbar
+            scrollContainerRef={scrollElRef}
+            visible={status === 'ready' && Boolean(deck)}
+          />
         </div>
       )}
 
@@ -674,7 +643,7 @@ export function PptxDocumentViewer({
           aria-modal="true"
           data-testid="pptx-slide-navigator-sheet"
           onClick={() => setNavigatorOpen(false)}
-          className="fixed inset-0 z-[110] bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-6"
+          className="fixed inset-0 z-[110] bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-6 select-none"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -701,7 +670,7 @@ export function PptxDocumentViewer({
               data-ui-scroll="true"
               className="flex-1 overflow-y-auto no-scrollbar p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5"
             >
-              {Array.from({ length: deck.slideCount }, (_, idx) => idx + 1).map((slideNum) => {
+              {slideNumbers.map((slideNum) => {
                 const isCurrent = slideNum === currentSlide;
                 const snippet = slideSnippets[slideNum] || '';
                 return (
@@ -710,7 +679,7 @@ export function PptxDocumentViewer({
                     type="button"
                     data-testid={`pptx-nav-item-${slideNum}`}
                     onClick={() => {
-                      goToSlide(slideNum);
+                      jumpToSlide(slideNum);
                       setNavigatorOpen(false);
                     }}
                     className={`rounded-xl border p-2.5 text-start flex flex-col justify-between gap-2 transition-colors ${
@@ -728,9 +697,7 @@ export function PptxDocumentViewer({
                       >
                         #{slideNum}
                       </span>
-                      <span className="text-[9px] text-white/45 font-mono">
-                        {deck.slideWidth}×{deck.slideHeight}
-                      </span>
+                      <span className="text-[9px] text-white/45 font-mono">16:9</span>
                     </div>
                     <p
                       dir="auto"
