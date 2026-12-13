@@ -468,10 +468,14 @@ export function PptxDocumentViewer({
       <div
         data-reader-floating-ui="true"
         data-testid="pptx-top-toolbar"
-        className={`shrink-0 relative z-20 isolate select-none flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 bg-[#111114] text-white transition-all duration-200 ${
+        style={{
+          transition:
+            'opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1)',
+        }}
+        className={`absolute top-[calc(env(safe-area-inset-top,0px)+66px)] inset-x-0 z-30 isolate select-none py-1.5 border-b border-white/10 flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 bg-[#111114]/95 text-white will-change-[opacity,transform] ${
           isHeaderShown
-            ? 'max-h-14 py-1.5 border-b border-white/10 translate-y-0 opacity-100 pointer-events-auto'
-            : 'max-h-0 py-0 border-b-0 -translate-y-full opacity-0 overflow-hidden pointer-events-none'
+            ? 'translate-y-0 opacity-100 pointer-events-auto'
+            : '-translate-y-2 opacity-0 pointer-events-none'
         }`}
       >
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -635,7 +639,7 @@ export function PptxDocumentViewer({
               return (
                 <div
                   data-testid="pptx-vertical-stack"
-                  className="flex flex-col items-center gap-4 pb-8"
+                  className="flex flex-col items-center gap-4 pt-[calc(env(safe-area-inset-top,0px)+118px)] pb-8"
                 >
                   {slideNumbers.map((slideNum) => (
                     <PptxVerticalPageCard

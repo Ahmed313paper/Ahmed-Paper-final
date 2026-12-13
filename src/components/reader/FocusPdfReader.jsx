@@ -81,6 +81,7 @@ import {
   redoHistory,
   reorderAnnotationLayer,
   reorderPageLayerRow,
+  resolvePageAtViewportPoint,
   togglePageLayerRowProp,
   undoHistory,
   unifyDocumentAnnotations,
@@ -427,6 +428,7 @@ export default function FocusPdfReader({
   const lastViewportWidthRef = useRef(viewportWidth);
   const searchInputRef = useRef(null);
   const clickToggleTimerRef = useRef(null);
+  const lastDoubleTapTimeRef = useRef(0);
   const scrollRafRef = useRef(null);
   const scrollSettleTimerRef = useRef(null);
   const bottomDockRef = useRef(null);
@@ -1158,7 +1160,15 @@ export default function FocusPdfReader({
   }, []);
 
   const commitZoomAroundPoint = useCallback(
-    (targetScale, focalClientX, focalClientY, extraPanX = 0, extraPanY = 0, preCapturedAnchor = null) => {
+    (
+      targetScale,
+      focalClientX,
+      focalClientY,
+      extraPanX = 0,
+      extraPanY = 0,
+      preCapturedAnchor = null,
+      { showBadge = true } = {}
+    ) => {
       if (rafTransformRef.current) {
         window.cancelAnimationFrame(rafTransformRef.current);
         rafTransformRef.current = null;
@@ -1167,7 +1177,9 @@ export default function FocusPdfReader({
       const prevScale = zoomRef.current;
       const container = scrollContainerRef.current;
 
-      showTransientZoomBadge(nextScale);
+      if (showBadge) {
+        showTransientZoomBadge(nextScale);
+      }
 
       if (Math.abs(nextScale - prevScale) < 0.002) {
         const wrapper = pagesWrapperRef.current;
@@ -1580,28 +1592,12 @@ export default function FocusPdfReader({
   const resolveCurrentlyVisiblePage = useCallback(() => {
     const container = scrollContainerRef.current;
     if (!container) return Math.max(1, Number(currentPageRef.current) || 1);
-    const containerRect = container.getBoundingClientRect();
-    const midY = containerRect.top + containerRect.height / 2;
-
-    let closestPage = null;
-    let closestDist = Infinity;
-
-    const pageEls = container.querySelectorAll('[data-page-number], [data-reader-page]');
-    for (const el of pageEls) {
-      const pageNum = Number(
-        el.getAttribute('data-page-number') || el.getAttribute('data-reader-page')
-      );
-      if (!Number.isFinite(pageNum) || pageNum < 1) continue;
-      const r = el.getBoundingClientRect();
-      if (r.height <= 0) continue;
-      const pageMidY = r.top + r.height / 2;
-      const dist = Math.abs(pageMidY - midY);
-      if (dist < closestDist) {
-        closestDist = dist;
-        closestPage = pageNum;
-      }
-    }
-    return closestPage || Math.max(1, Number(currentPageRef.current) || 1);
+    const viewportRect = container.getBoundingClientRect();
+    const resolved = resolvePageAtViewportPoint(
+      viewportRect.top + viewportRect.height / 2,
+      container
+    );
+    return resolved || Math.max(1, Number(currentPageRef.current) || 1);
   }, []);
 
   const handleCopyAnnotation = useCallback(
@@ -2244,7 +2240,14 @@ export default function FocusPdfReader({
               const currCy = bounds.y + bounds.height / 2;
               placed = moveAnnotationByDelta(cloned, ctx.nx - currCx, ctx.ny - currCy);
             }
-            commitAnnotations((prev) => [...prev, placed]);
+            commitAnnotations((prev) => [
+              ...prev,
+              {
+                ...placed,
+                pageNumber: ctx.pageNumber,
+                zIndex: getNextPageTopZIndex(prev, ctx.pageNumber),
+              },
+            ]);
             setActiveTool('select');
             setSelectedAnnotationId(placed.id);
             triggerHaptic(10);
@@ -2883,9 +2886,9 @@ export default function FocusPdfReader({
 
   const doubleTapAnimRafRef = useRef(null);
 
-  // Smooth 240ms cubic ease-out GPU focal-point double-tap zoom animation
+  // Smooth 200ms cubic-bezier(0.22, 1, 0.36, 1) GPU focal-point double-tap zoom animation
   const animateZoomAroundPoint = useCallback(
-    (targetScale, focalClientX, focalClientY) => {
+    (targetScale, focalClientX, focalClientY, { showBadge = false } = {}) => {
       if (doubleTapAnimRafRef.current) {
         window.cancelAnimationFrame(doubleTapAnimRafRef.current);
         doubleTapAnimRafRef.current = null;
@@ -2896,7 +2899,7 @@ export default function FocusPdfReader({
       const startScale = zoomRef.current;
 
       if (!container || !wrapper || Math.abs(goalScale - startScale) < 0.01) {
-        commitZoomAroundPoint(goalScale, focalClientX, focalClientY);
+        commitZoomAroundPoint(goalScale, focalClientX, focalClientY, 0, 0, null, { showBadge });
         return;
       }
 
@@ -2907,13 +2910,16 @@ export default function FocusPdfReader({
       const contentX = fx - rect.left + container.scrollLeft;
       const contentY = fy - rect.top + container.scrollTop;
       const startTs = performance.now();
-      const durationMs = 240;
+      const durationMs = 200;
 
-      showTransientZoomBadge(goalScale);
+      if (showBadge) {
+        showTransientZoomBadge(goalScale);
+      }
 
       const step = (now) => {
         const rawT = Math.min(1, Math.max(0, (now - startTs) / durationMs));
-        const eased = 1 - Math.pow(1 - rawT, 3);
+        // Smooth exponential ease-out matching cubic-bezier(0.22, 1, 0.36, 1)
+        const eased = rawT >= 1 ? 1 : 1 - Math.pow(1 - rawT, 3.6);
         const curScale = startScale + (goalScale - startScale) * eased;
         const relScale = curScale / startScale;
         const tx = contentX - contentX * relScale;
@@ -2929,7 +2935,7 @@ export default function FocusPdfReader({
           doubleTapAnimRafRef.current = null;
           wrapper.style.transform = '';
           wrapper.style.willChange = '';
-          commitZoomAroundPoint(goalScale, fx, fy, 0, 0, anchor);
+          commitZoomAroundPoint(goalScale, fx, fy, 0, 0, anchor, { showBadge });
         }
       };
 
@@ -3486,7 +3492,7 @@ export default function FocusPdfReader({
     });
   }, [canSelectText]);
 
-  // Mobile double-tap detection (< 300ms, < 28px apart) + text selection release
+  // Mobile double-tap detection (strict 220ms separation so double-tap NEVER toggles toolbars)
   const handleViewportTouchEnd = (e) => {
     if (
       e.changedTouches.length === 1 &&
@@ -3501,7 +3507,7 @@ export default function FocusPdfReader({
       const prev = lastTapRef.current;
       if (
         prev &&
-        now - prev.time <= 230 &&
+        now - prev.time <= 220 &&
         Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) <= 24
       ) {
         lastTapRef.current = null;
@@ -3509,9 +3515,10 @@ export default function FocusPdfReader({
           window.clearTimeout(clickToggleTimerRef.current);
           clickToggleTimerRef.current = null;
         }
+        lastDoubleTapTimeRef.current = now;
         suppressNextClickRef.current = true;
         const target = computeSmartDoubleTapZoom(zoomRef.current);
-        animateZoomAroundPoint(target, touch.clientX, touch.clientY);
+        animateZoomAroundPoint(target, touch.clientX, touch.clientY, { showBadge: false });
         return;
       }
       lastTapRef.current = { time: now, x: touch.clientX, y: touch.clientY };
@@ -3522,7 +3529,7 @@ export default function FocusPdfReader({
     }
   };
 
-  // Desktop double-click zoom toggle
+  // Desktop double-click zoom toggle (decoupled from toolbar visibility)
   const handleViewportDoubleClick = (e) => {
     if (readerMode === 'edit') return;
     if (e.target.closest?.('[data-reader-floating-ui="true"]')) return;
@@ -3535,10 +3542,11 @@ export default function FocusPdfReader({
       window.clearTimeout(clickToggleTimerRef.current);
       clickToggleTimerRef.current = null;
     }
+    lastDoubleTapTimeRef.current = Date.now();
     setSelectionState(null);
     suppressNextClickRef.current = true;
     const target = computeSmartDoubleTapZoom(zoomRef.current);
-    animateZoomAroundPoint(target, e.clientX, e.clientY);
+    animateZoomAroundPoint(target, e.clientX, e.clientY, { showBadge: false });
   };
 
   const handleSaveMarkup = useCallback(
@@ -3581,6 +3589,9 @@ export default function FocusPdfReader({
       suppressNextClickRef.current = false;
       return;
     }
+    if (Date.now() - lastDoubleTapTimeRef.current < 320) {
+      return;
+    }
     if (e.target.closest?.('[data-reader-floating-ui="true"]')) return;
     if (e.target.closest?.('[data-reader-highlight="true"]')) return;
 
@@ -3614,9 +3625,10 @@ export default function FocusPdfReader({
 
     clickToggleTimerRef.current = window.setTimeout(() => {
       clickToggleTimerRef.current = null;
+      if (Date.now() - lastDoubleTapTimeRef.current < 320) return;
       toggleReaderToolbarsOnSingleTap();
       showBottomPagePill(currentPageRef.current, pageCountRef.current);
-    }, 230);
+    }, 220);
   };
 
   // In-document Arabic & English search across all pages (lazy cached)
@@ -3985,24 +3997,30 @@ export default function FocusPdfReader({
       }`}
     >
       <div className="relative z-10 flex-1 min-h-0 flex flex-col">
-      {/* V3.0 XODO-INSPIRED SLIM SINGLE-ROW TOP HEADER BAR (sits cleanly ABOVE canvas — never overlaps page 1) */}
+      {/* XODO-STYLE OVERLAY TOP HEADER BAR (hardware-composited opacity + 8px micro-slide, zero layout shift) */}
       <header
         data-reader-floating-ui="true"
         data-testid="reader-top-bar"
-        className={`flex-none sticky top-0 z-[100] isolate transition-all duration-200 ${
+        style={{
+          transition:
+            'opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1)',
+        }}
+        className={`fixed top-0 inset-x-0 z-[100] isolate will-change-[opacity,transform] ${
           headerVisible
-            ? 'max-h-48 translate-y-0 opacity-100 pointer-events-auto'
-            : 'max-h-0 -translate-y-full opacity-0 overflow-hidden pointer-events-none'
+            ? 'translate-y-0 opacity-100 pointer-events-auto'
+            : '-translate-y-2 opacity-0 pointer-events-none'
         }`}
       >
         <div
           style={{
-            paddingTop: systemBarsHidden ? '0px' : 'var(--ap-safe-top-pad)',
-            transition: 'padding-top 180ms ease-out',
+            paddingTop: systemBarsHidden
+              ? '10px'
+              : 'calc(env(safe-area-inset-top, 0px) + 10px)',
+            transition: 'padding-top 180ms cubic-bezier(0.2, 0, 0, 1)',
           }}
-          className={`box-border h-auto min-h-[52px] pb-2 px-2 sm:px-3.5 border-b flex items-center justify-between gap-2 ${
+          className={`box-border h-auto min-h-[56px] pb-2.5 px-3.5 border-b flex items-center justify-between gap-2 ${
             isLightBackdrop
-              ? 'bg-[#FFFFFF] border-slate-200 text-slate-900'
+              ? 'bg-[#FFFFFF]/95 border-slate-200 text-slate-900'
               : 'bg-[#0A0A0A]/95 border-white/10 text-white'
           }`}
         >
@@ -4806,7 +4824,7 @@ export default function FocusPdfReader({
                   dir="ltr"
                   data-testid="reader-pages-wrapper"
                   style={{ transformOrigin: '0 0' }}
-                  className={`w-max min-w-full flex flex-col items-center gap-4 px-2.5 sm:px-6 pt-3 min-h-full ${
+                  className={`w-max min-w-full flex flex-col items-center gap-4 px-2.5 sm:px-6 pt-[calc(env(safe-area-inset-top,0px)+70px)] min-h-full ${
                     isEditMode
                       ? 'pb-[calc(10rem+env(safe-area-inset-bottom,0px))]'
                       : 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))]'
@@ -4825,6 +4843,7 @@ export default function FocusPdfReader({
                         pdfDoc={pdfDoc}
                         pageNumber={pageNum}
                         targetWidth={pageTargetWidth}
+                        baseTargetWidth={baseWidth}
                         defaultAspectRatio={defaultPageMetrics.aspectRatio}
                         defaultBaseWidth={defaultPageMetrics.baseWidth}
                         zoomScale={zoom}
@@ -4975,22 +4994,26 @@ export default function FocusPdfReader({
         </div>
       )}
 
-      {/* V3.0 CLEAN 4-ICON BOTTOM READING BAR (Reading Mode only — hidden in Laser Mode) */}
+      {/* V3.0 CLEAN 4-ICON BOTTOM READING BAR (Xodo 200ms opacity + 8px micro-slide, zero layout shift) */}
       {!isEditMode && !isOfficeDoc && !laserActive && (
         <footer
           ref={bottomDockRef}
           data-reader-floating-ui="true"
           data-testid="reader-bottom-dock"
-          style={{ paddingBottom: 'max(calc(env(safe-area-inset-bottom, 0px) + 10px), 14px)' }}
-          className={`fixed bottom-0 inset-x-0 z-40 px-3 sm:px-6 pt-2 flex flex-col items-center gap-2 pointer-events-none transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          style={{
+            paddingBottom: 'max(calc(env(safe-area-inset-bottom, 0px) + 10px), 14px)',
+            transition:
+              'opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1)',
+          }}
+          className={`fixed bottom-0 inset-x-0 z-40 px-3 sm:px-6 pt-2 flex flex-col items-center gap-2 pointer-events-none will-change-[opacity,transform] ${
             chromeVisible
               ? 'translate-y-0 opacity-100'
-              : 'translate-y-full opacity-0'
+              : 'translate-y-2 opacity-0'
           }`}
         >
 
           {toneOpen && (
-            <div className="pointer-events-auto">
+            <div className={chromeVisible ? 'pointer-events-auto' : 'pointer-events-none'}>
               <PaperTonePopover
                 open={toneOpen}
                 paperTone={paperTone}
@@ -5003,7 +5026,7 @@ export default function FocusPdfReader({
           {/* 4-Icon Reading Dock Pill: Page Grid | Display/Tone | Search | Bookmark */}
           <div
             data-testid="reader-dock-pill"
-            className="pointer-events-auto rounded-2xl bg-[#0A0A0A]/95 border border-white/14 shadow-[0_14px_40px_rgba(0,0,0,0.65)] px-1.5 py-1.5 grid grid-cols-4 gap-0.5 text-white w-full max-w-[388px]"
+            className={`${chromeVisible ? 'pointer-events-auto' : 'pointer-events-none'} rounded-2xl bg-[#0A0A0A]/95 border border-white/14 shadow-[0_14px_40px_rgba(0,0,0,0.65)] px-1.5 py-1.5 grid grid-cols-4 gap-0.5 text-white w-full max-w-[388px]`}
           >
             {/* 1. Page Grid (Pro Page Organizer Grid) */}
             <button

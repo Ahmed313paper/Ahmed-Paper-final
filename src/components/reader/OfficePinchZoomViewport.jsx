@@ -139,7 +139,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
   }, []);
 
   const commitZoomAtPoint = useCallback(
-    (nextZoom, focalClientX, focalClientY, extraPanX = 0, extraPanY = 0) => {
+    (nextZoom, focalClientX, focalClientY, extraPanX = 0, extraPanY = 0, { showBadge = true } = {}) => {
       const container = scrollRef.current;
       const clamped = clampOfficeZoom(nextZoom);
       const prev = zoomRef.current;
@@ -170,6 +170,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
       if (stageRef.current) {
         stageRef.current.style.transform = '';
         stageRef.current.style.transformOrigin = '';
+        stageRef.current.style.willChange = '';
       }
 
       flushSync(() => {
@@ -178,21 +179,21 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
 
       container.scrollLeft = clamped <= OFFICE_MIN_ZOOM + 0.001 ? 0 : scrollLeft;
       container.scrollTop = scrollTop;
-      showZoomBadge(clamped);
+      if (showBadge) showZoomBadge(clamped);
     },
     [setZoomCommitted, showZoomBadge]
   );
 
-  // Smooth 60fps GPU-animated zoom transition (for double-tap, double-click, and toolbar +/-)
+  // Smooth 60fps GPU-animated zoom transition (200ms cubic-bezier(0.22, 1, 0.36, 1) ease-out)
   const animateZoomTo = useCallback(
-    (targetZoom, focalClientX, focalClientY) => {
+    (targetZoom, focalClientX, focalClientY, { showBadge = true } = {}) => {
       const container = scrollRef.current;
       const stage = stageRef.current;
       const goalZoom = clampOfficeZoom(targetZoom);
       const startZoom = zoomRef.current;
 
       if (!container || !stage || Math.abs(goalZoom - startZoom) < 0.01) {
-        showZoomBadge(goalZoom);
+        if (showBadge) showZoomBadge(goalZoom);
         return;
       }
 
@@ -206,11 +207,12 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
       const contentX = fx - rect.left + startScrollLeft;
       const contentY = fy - rect.top + startScrollTop;
       const startTs = performance.now();
-      const durationMs = 240;
+      const durationMs = 200;
 
       const step = (now) => {
         const rawT = Math.min(1, Math.max(0, (now - startTs) / durationMs));
-        const eased = 1 - Math.pow(1 - rawT, 3);
+        // Close match to cubic-bezier(0.22, 1, 0.36, 1) exponential ease-out
+        const eased = rawT >= 1 ? 1 : 1 - Math.pow(1 - rawT, 3.6);
         const curZoom = startZoom + (goalZoom - startZoom) * eased;
         const relScale = curZoom / startZoom;
 
@@ -225,11 +227,11 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
           animRafRef.current = window.requestAnimationFrame(step);
         } else {
           animRafRef.current = null;
-          commitZoomAtPoint(goalZoom, fx, fy);
+          commitZoomAtPoint(goalZoom, fx, fy, 0, 0, { showBadge });
         }
       };
 
-      showZoomBadge(goalZoom);
+      if (showBadge) showZoomBadge(goalZoom);
       animRafRef.current = window.requestAnimationFrame(step);
     },
     [commitZoomAtPoint, showZoomBadge, stopAnim]
@@ -380,7 +382,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
         const prev = lastTapRef.current;
         if (
           prev &&
-          now - prev.time <= 230 &&
+          now - prev.time <= 220 &&
           Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) <= 24
         ) {
           if (singleTapTimerRef.current) {
@@ -389,7 +391,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
           }
           lastTapRef.current = null;
           const next = zoomRef.current <= 1.05 ? 2.2 : OFFICE_MIN_ZOOM;
-          animateZoomTo(next, touch.clientX, touch.clientY);
+          animateZoomTo(next, touch.clientX, touch.clientY, { showBadge: false });
         } else {
           lastTapRef.current = { time: now, x: touch.clientX, y: touch.clientY };
           if (typeof onSingleTapRef.current === 'function') {
@@ -397,7 +399,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
             singleTapTimerRef.current = window.setTimeout(() => {
               singleTapTimerRef.current = null;
               onSingleTapRef.current?.();
-            }, 230);
+            }, 220);
           }
         }
       }
@@ -434,7 +436,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
       singleTapTimerRef.current = null;
     }
     const next = zoomRef.current <= 1.05 ? 2.2 : OFFICE_MIN_ZOOM;
-    animateZoomTo(next, e.clientX, e.clientY);
+    animateZoomTo(next, e.clientX, e.clientY, { showBadge: false });
   };
 
   const availableWidth = Math.max(240, viewportSize.width - OFFICE_SIDE_PAD_PX * 2);

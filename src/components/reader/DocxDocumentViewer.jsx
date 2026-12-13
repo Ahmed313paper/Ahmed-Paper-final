@@ -468,10 +468,14 @@ export function DocxDocumentViewer({
       {/* Compact DOCX Floating Action Bar (auto-hides smoothly in Stage 2 full-screen) */}
       <div
         data-reader-floating-ui="true"
-        className={`shrink-0 relative z-20 isolate flex items-center justify-between gap-2 px-2.5 sm:px-3 bg-[#FFFFFF] dark:bg-[#111114] transition-all duration-200 ${
+        style={{
+          transition:
+            'opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1)',
+        }}
+        className={`absolute top-[calc(env(safe-area-inset-top,0px)+66px)] inset-x-0 z-30 isolate py-1.5 px-2.5 sm:px-3 border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-2 bg-[#FFFFFF]/95 dark:bg-[#111114]/95 will-change-[opacity,transform] ${
           chromeVisible
-            ? 'max-h-14 py-1.5 border-b border-black/10 dark:border-white/10 translate-y-0 opacity-100 pointer-events-auto'
-            : 'max-h-0 py-0 border-b-0 -translate-y-full opacity-0 overflow-hidden pointer-events-none'
+            ? 'translate-y-0 opacity-100 pointer-events-auto'
+            : '-translate-y-2 opacity-0 pointer-events-none'
         }`}
       >
         <div className="flex items-center gap-1.5 shrink-0">
@@ -648,6 +652,7 @@ export function DocxDocumentViewer({
             const scaledHeight = Math.max(200, Math.ceil(rawHeight * effectiveScale));
 
             return (
+              <div className="pt-[calc(env(safe-area-inset-top,0px)+118px)]">
               <div
                 data-testid="docx-scaled-box"
                 data-fit-scale={effectiveScale.toFixed(4)}
@@ -683,6 +688,7 @@ export function DocxDocumentViewer({
                     />
                   )}
                 </div>
+              </div>
               </div>
             );
           }}

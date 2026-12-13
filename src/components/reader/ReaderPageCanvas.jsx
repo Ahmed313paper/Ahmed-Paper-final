@@ -52,6 +52,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
   pdfDoc,
   pageNumber,
   targetWidth,
+  baseTargetWidth = 0,
   defaultAspectRatio = 1.414,
   defaultBaseWidth = 595,
   zoomScale = 1,
@@ -99,13 +100,18 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
   const wrapperRef = useRef(null);
   const surfaceRef = useRef(null);
   const canvasRef = useRef(null);
-  const tileCanvasRef = useRef(null);
+  const hiResCanvasRef = useRef(null);
   const renderTaskRef = useRef(null);
-  const tileTaskRef = useRef(null);
-  const cachedTextRef = useRef({ pdfDoc: null, pageNumber: 0, textContent: null });
+  const hiResTaskRef = useRef(null);
+  const cachedTextRef = useRef({ pdfDoc: null, pageNumber: 0, textContent: null, baseWidth: 0, effectiveRotation: 0 });
   const longPressTimerRef = useRef(null);
   const longPressOriginRef = useRef(null);
   const lockMenuUntilReleaseRef = useRef(false);
+
+  const stableBaseWidth = Math.max(
+    1,
+    Math.round(baseTargetWidth > 0 ? baseTargetWidth : targetWidth / Math.max(0.1, zoomScale || 1))
+  );
 
   const [pageMetrics, setPageMetrics] = useState(() => ({
     aspectRatio: Math.max(0.2, Number(defaultAspectRatio) || 1.414),
@@ -161,26 +167,24 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       }
       renderTaskRef.current = null;
     }
-    if (tileTaskRef.current) {
+    if (hiResTaskRef.current) {
       try {
-        tileTaskRef.current.cancel();
+        hiResTaskRef.current.cancel();
       } catch {
         // ignore
       }
-      tileTaskRef.current = null;
+      hiResTaskRef.current = null;
     }
     const canvas = canvasRef.current;
     if (canvas) {
       canvas.width = 0;
       canvas.height = 0;
     }
-    const tileCanvas = tileCanvasRef.current;
-    if (tileCanvas) {
-      tileCanvas.style.display = 'none';
-      tileCanvas.style.visibility = 'hidden';
-      tileCanvas.style.opacity = '0';
-      tileCanvas.width = 0;
-      tileCanvas.height = 0;
+    const hiResCanvas = hiResCanvasRef.current;
+    if (hiResCanvas) {
+      hiResCanvas.style.opacity = '0';
+      hiResCanvas.width = 0;
+      hiResCanvas.height = 0;
     }
   };
 
@@ -193,6 +197,9 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
   const renderedRef = useRef(false);
   renderedRef.current = rendered;
 
+  // LAYER A — Base 1.0x GPU-Scaled Canvas (Instant 0ms response during pinch & double-tap zoom)
+  // Intentionally independent of `zoomScale` and `targetWidth` so the 1.0x canvas stays intact
+  // and is NEVER cleared or resized while zooming.
   useEffect(() => {
     if (!pdfDoc || !shouldRender) {
       releaseCanvasMemory();
@@ -217,9 +224,8 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
     };
     unregisterCancel = registerRenderCancel?.(cancelCurrentTask) || null;
 
-    const renderPage = async ({ dprOverride = null, extractText = true } = {}) => {
+    const renderBaseLayer = async ({ dprOverride = null, extractText = true } = {}) => {
       try {
-        // Wait for any previous in-flight render task on this canvas to finish cancelling cleanly
         if (renderTaskRef.current) {
           const prevTask = renderTaskRef.current;
           renderTaskRef.current = null;
@@ -247,27 +253,22 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
             : { aspectRatio: nextAspect, baseWidth: nextBaseWidth }
         );
 
-        const displayScale = Math.max(0.25, targetWidth / nextBaseWidth);
-        const displayViewport = page.getViewport({ scale: displayScale, rotation: effectiveRotation });
+        const baseDisplayScale = Math.max(0.25, stableBaseWidth / nextBaseWidth);
+        const displayViewport = page.getViewport({ scale: baseDisplayScale, rotation: effectiveRotation });
 
         const visibleCanvas = canvasRef.current;
         if (!visibleCanvas || cancelled) return;
 
-        // Two-stage adaptive DPR:
-        // Stage 1 (fast pass): 1.15x immediately during scroll/pinch
-        // Stage 2 (sharpen pass): Math.min(window.devicePixelRatio || 1.5, 2.25) 120ms after movement settles
         const mobile = isMobileViewport();
-        const settledTargetDpr = Math.min(
+        const settledBaseDpr = Math.min(
           typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
-          2.25
+          2.0
         );
-        const chosenDpr = dprOverride !== null ? dprOverride : settledTargetDpr;
-        const effectiveDpr =
-          zoomScale > 2.0 ? Math.max(1.15, chosenDpr * (2.0 / zoomScale)) : chosenDpr;
+        const chosenDpr = dprOverride !== null ? dprOverride : settledBaseDpr;
         const rawRenderScale = computeHighDpiRenderScale({
-          displayScale,
-          zoomScale,
-          devicePixelRatio: effectiveDpr,
+          displayScale: baseDisplayScale,
+          zoomScale: 1,
+          devicePixelRatio: chosenDpr,
           baseWidth: baseViewport.width,
           baseHeight: baseViewport.height,
           isMobile: mobile,
@@ -281,7 +282,6 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         const renderScale = Math.max(0.1, safeBudget.renderScale);
         const renderViewport = page.getViewport({ scale: renderScale, rotation: effectiveRotation });
 
-        // Double-buffered offscreen render: keeps existing visible canvas scaled smoothly with ZERO white flash
         offscreen = document.createElement('canvas');
         offscreen.width = Math.max(1, Math.min(safeBudget.pixelWidth, Math.round(renderViewport.width)));
         offscreen.height = Math.max(1, Math.min(safeBudget.pixelHeight, Math.round(renderViewport.height)));
@@ -300,7 +300,6 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         }
         if (cancelled) return;
 
-        // Atomic single-frame swap from offscreen buffer onto visible canvas
         const targetVisible = canvasRef.current;
         if (targetVisible) {
           targetVisible.width = offscreen.width;
@@ -319,7 +318,6 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
 
         if (!extractText) return;
 
-        // Reuse cached PDF text content when zooming so worker IPC never stalls
         let textContent = null;
         if (
           cachedTextRef.current.pdfDoc === pdfDoc &&
@@ -330,7 +328,13 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         } else {
           textContent = await page.getTextContent({ includeMarkedContent: false });
           if (cancelled) return;
-          cachedTextRef.current = { pdfDoc, pageNumber, textContent };
+          cachedTextRef.current = {
+            pdfDoc,
+            pageNumber,
+            textContent,
+            baseWidth: nextBaseWidth,
+            effectiveRotation,
+          };
         }
 
         const styles = textContent?.styles || {};
@@ -348,7 +352,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
           const ascentRatio = Number.isFinite(styleObj.ascent) ? styleObj.ascent : 0.85;
           const left = tx[4];
           const top = tx[5] - fontHeight * ascentRatio;
-          const targetBoxWidth = item.width > 0 ? item.width * displayScale : 0;
+          const targetBoxWidth = item.width > 0 ? item.width * baseDisplayScale : 0;
           const angle = Math.atan2(tx[1], tx[0]);
 
           let scaleX = 1;
@@ -387,127 +391,91 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       }
     };
 
-    // Stage 1: Fast 1.15x preview pass immediately when page first enters viewport
-    // Stage 2: Full-clarity sharpen pass (`Math.min(dpr || 1.5, 2.25)`) 120ms after scroll/zoom settles
-    const SETTLE_SHARPEN_MS = 120;
-    const settledTargetDpr = Math.min(
+    const SETTLE_BASE_MS = 100;
+    const settledBaseDpr = Math.min(
       typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
-      2.25
+      2.0
     );
 
-    if (!renderedRef.current && settledTargetDpr > 1.2) {
-      renderPage({ dprOverride: 1.15, extractText: false });
+    if (!renderedRef.current && settledBaseDpr > 1.2) {
+      renderBaseLayer({ dprOverride: 1.15, extractText: false });
     }
 
     debounceTimer = window.setTimeout(() => {
       debounceTimer = 0;
       if (!cancelled) {
-        renderPage({ dprOverride: settledTargetDpr, extractText: true });
+        renderBaseLayer({ dprOverride: settledBaseDpr, extractText: true });
       }
-    }, SETTLE_SHARPEN_MS);
+    }, SETTLE_BASE_MS);
 
     return () => {
       if (debounceTimer) window.clearTimeout(debounceTimer);
       cancelCurrentTask();
       unregisterCancel?.();
     };
-  }, [pdfDoc, pageNumber, targetWidth, zoomScale, rotation, shouldRender, renderEpoch, registerRenderCancel]);
+  }, [pdfDoc, pageNumber, stableBaseWidth, rotation, shouldRender, renderEpoch, registerRenderCancel]);
 
-  const isCrispTileEligible =
-    zoomMode === PDF_ZOOM_MODES.XODO_SMOOTH &&
-    Boolean(tileRenderSpec && tileRenderSpec.scale > 1.05) &&
-    Boolean(pdfDoc) &&
-    Boolean(shouldRender) &&
-    Boolean(rendered);
-
-  // Xodo Smooth: Fast progressive crisp tile overlay strictly for visible viewport rect
+  // LAYER B — Debounced High-Resolution Sharp Overlay (160ms after zoom gesture settles)
+  // Renders ONLY when `zoomScale > 1.05` for visible pages; stays `opacity: 0` until
+  // `page.render().promise` resolves completely, then fades in smoothly with zero flicker.
+  // Disposed cleanly on return to 1.0x while Layer A remains already crisp underneath.
   useEffect(() => {
-    const hideTileSynchronously = () => {
-      const tile = tileCanvasRef.current;
-      if (tile) {
-        tile.style.display = 'none';
-        tile.style.visibility = 'hidden';
-        tile.style.opacity = '0';
-      }
-      return tile;
-    };
-
-    const clearTileOverlay = () => {
-      if (tileTaskRef.current) {
+    const clearHiResOverlay = () => {
+      if (hiResTaskRef.current) {
         try {
-          tileTaskRef.current.cancel();
+          hiResTaskRef.current.cancel();
         } catch {
           // ignore
         }
-        tileTaskRef.current = null;
+        hiResTaskRef.current = null;
       }
-      const tile = hideTileSynchronously();
-      if (tile) {
-        tile.width = 0;
-        tile.height = 0;
+      const hiResCanvas = hiResCanvasRef.current;
+      if (hiResCanvas) {
+        hiResCanvas.style.opacity = '0';
+        hiResCanvas.width = 0;
+        hiResCanvas.height = 0;
       }
     };
 
-    if (!isCrispTileEligible) {
-      clearTileOverlay();
-      return undefined;
-    }
-
-    const surfaceEl = surfaceRef.current;
-    if (!surfaceEl || !tileRenderSpec.viewportRect) {
-      clearTileOverlay();
-      return undefined;
-    }
-
-    const surfaceRect = surfaceEl.getBoundingClientRect();
-    const mobile = isMobileViewport();
-    const rawAdaptiveDpr = getAdaptiveDevicePixelRatio(
-      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-      typeof navigator !== 'undefined' ? navigator.deviceMemory : undefined
-    );
-    const crop = computeXodoTileCrop({
-      surfaceRect,
-      viewportRect: tileRenderSpec.viewportRect,
-      pageWidth: dimensions.width,
-      pageHeight: dimensions.height,
-      scale: tileRenderSpec.scale,
-      dpr: rawAdaptiveDpr,
-      isMobile: mobile,
-    });
-
-    if (!crop) {
-      clearTileOverlay();
+    if (!pdfDoc || !shouldRender || !rendered || zoomScale <= 1.05) {
+      clearHiResOverlay();
       return undefined;
     }
 
     let cancelled = false;
-    let tileOffscreen = null;
-    const cancelTile = () => {
+    let hiResOffscreen = null;
+    let settleTimer = 0;
+
+    // Hide stale Layer B immediately so Layer A provides soft GPU-scaled preview during motion
+    if (hiResCanvasRef.current) {
+      hiResCanvasRef.current.style.opacity = '0';
+    }
+
+    const cancelHiRes = () => {
       cancelled = true;
-      if (tileTaskRef.current) {
+      if (settleTimer) {
+        window.clearTimeout(settleTimer);
+        settleTimer = 0;
+      }
+      if (hiResTaskRef.current) {
         try {
-          tileTaskRef.current.cancel();
+          hiResTaskRef.current.cancel();
         } catch {
           // ignore
         }
-        tileTaskRef.current = null;
-      }
-      const tile = hideTileSynchronously();
-      if (tile) {
-        tile.width = 0;
-        tile.height = 0;
+        hiResTaskRef.current = null;
       }
     };
-    const unregisterTileCancel = registerTileCancel?.(cancelTile) || null;
+    const unregisterHiResCancel = registerTileCancel?.(cancelHiRes) || null;
 
-    const renderTile = async () => {
+    const renderHiResOverlay = async () => {
       try {
-        if (tileTaskRef.current) {
-          const prevTileTask = tileTaskRef.current;
-          tileTaskRef.current = null;
+        if (hiResTaskRef.current) {
+          const prevTask = hiResTaskRef.current;
+          hiResTaskRef.current = null;
           try {
-            prevTileTask.cancel();
-            await prevTileTask.promise;
+            prevTask.cancel();
+            await prevTask.promise;
           } catch {
             // expected RenderingCancelledException
           }
@@ -519,89 +487,92 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
 
         const effectiveRotation = (((page.rotate || 0) + (rotation || 0)) % 360 + 360) % 360;
         const baseViewport = page.getViewport({ scale: 1, rotation: effectiveRotation });
-        const displayScale = Math.max(0.25, targetWidth / Math.max(1, baseViewport.width));
-        const tileViewport = page.getViewport({
-          scale: displayScale * crop.effectiveZoomRatio,
-          rotation: effectiveRotation,
+        const nextBaseWidth = Math.max(1, baseViewport.width);
+        const baseDisplayScale = Math.max(0.25, stableBaseWidth / nextBaseWidth);
+
+        const mobile = isMobileViewport();
+        const targetDPR = Math.min(
+          zoomScale * (typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5),
+          3.0
+        );
+        const desiredScale = baseDisplayScale * targetDPR;
+        const safeBudget = computeSafeCanvasBudget({
+          baseWidth: baseViewport.width,
+          baseHeight: baseViewport.height,
+          desiredScale,
+          isMobile: mobile,
         });
+        const renderScale = Math.max(0.1, safeBudget.renderScale);
+        const renderViewport = page.getViewport({ scale: renderScale, rotation: effectiveRotation });
 
-        tileOffscreen = document.createElement('canvas');
-        tileOffscreen.width = crop.pixelWidth;
-        tileOffscreen.height = crop.pixelHeight;
+        hiResOffscreen = document.createElement('canvas');
+        hiResOffscreen.width = Math.max(1, Math.min(safeBudget.pixelWidth, Math.round(renderViewport.width)));
+        hiResOffscreen.height = Math.max(1, Math.min(safeBudget.pixelHeight, Math.round(renderViewport.height)));
 
-        const tileCtx = tileOffscreen.getContext('2d', { alpha: true });
-        if (!tileCtx) return;
-        tileCtx.direction = 'ltr';
-        tileCtx.fillStyle = '#FFFFFF';
-        tileCtx.fillRect(0, 0, tileOffscreen.width, tileOffscreen.height);
+        const hiCtx = hiResOffscreen.getContext('2d', { alpha: false });
+        if (!hiCtx) return;
+        hiCtx.direction = 'ltr';
+        hiCtx.fillStyle = '#FFFFFF';
+        hiCtx.fillRect(0, 0, hiResOffscreen.width, hiResOffscreen.height);
 
-        const tileTask = page.render({
-          canvasContext: tileCtx,
-          viewport: tileViewport,
-          transform: [
-            1,
-            0,
-            0,
-            1,
-            -crop.cropX * crop.effectiveZoomRatio,
-            -crop.cropY * crop.effectiveZoomRatio,
-          ],
-        });
-        tileTaskRef.current = tileTask;
-        await tileTask.promise;
-        if (tileTaskRef.current === tileTask) {
-          tileTaskRef.current = null;
+        const task = page.render({ canvasContext: hiCtx, viewport: renderViewport });
+        hiResTaskRef.current = task;
+        await task.promise;
+        if (hiResTaskRef.current === task) {
+          hiResTaskRef.current = null;
         }
-        if (cancelled || !(tileRenderSpec?.scale > 1.05)) return;
+        if (cancelled || zoomScale <= 1.05) return;
 
-        const visibleTile = tileCanvasRef.current;
-        if (visibleTile) {
-          visibleTile.style.left = `${crop.cropX.toFixed(2)}px`;
-          visibleTile.style.top = `${crop.cropY.toFixed(2)}px`;
-          visibleTile.style.width = `${crop.cropW.toFixed(2)}px`;
-          visibleTile.style.height = `${crop.cropH.toFixed(2)}px`;
-          visibleTile.width = tileOffscreen.width;
-          visibleTile.height = tileOffscreen.height;
-          const visibleTileCtx = visibleTile.getContext('2d', { alpha: true });
-          if (visibleTileCtx) {
-            visibleTileCtx.clearRect(0, 0, visibleTile.width, visibleTile.height);
-            visibleTileCtx.drawImage(tileOffscreen, 0, 0);
+        const targetHiRes = hiResCanvasRef.current;
+        if (targetHiRes) {
+          targetHiRes.style.opacity = '0';
+          targetHiRes.width = hiResOffscreen.width;
+          targetHiRes.height = hiResOffscreen.height;
+          const visibleHiCtx = targetHiRes.getContext('2d', { alpha: false });
+          if (visibleHiCtx) {
+            visibleHiCtx.drawImage(hiResOffscreen, 0, 0);
           }
-          visibleTile.style.display = 'block';
-          visibleTile.style.visibility = 'visible';
-          visibleTile.style.opacity = '1';
+          // Zero-flicker swap: fade Layer B in smoothly over intact Layer A
+          window.requestAnimationFrame(() => {
+            if (!cancelled && hiResCanvasRef.current && zoomScale > 1.05) {
+              hiResCanvasRef.current.style.opacity = '1';
+            }
+          });
         }
       } catch (err) {
         if (err?.name !== 'RenderingCancelledException') {
-          // non-fatal tile interruption
+          // non-fatal high-res overlay interruption
         }
       } finally {
-        if (tileOffscreen) {
-          tileOffscreen.width = 0;
-          tileOffscreen.height = 0;
-          tileOffscreen = null;
+        if (hiResOffscreen) {
+          hiResOffscreen.width = 0;
+          hiResOffscreen.height = 0;
+          hiResOffscreen = null;
         }
       }
     };
 
-    renderTile();
+    const HIRES_DEBOUNCE_MS = 160;
+    settleTimer = window.setTimeout(() => {
+      settleTimer = 0;
+      if (!cancelled) {
+        renderHiResOverlay();
+      }
+    }, HIRES_DEBOUNCE_MS);
 
     return () => {
-      cancelTile();
-      unregisterTileCancel?.();
+      cancelHiRes();
+      unregisterHiResCancel?.();
     };
   }, [
-    isCrispTileEligible,
     pdfDoc,
     pageNumber,
-    zoomMode,
-    tileRenderSpec,
+    stableBaseWidth,
+    zoomScale,
+    rotation,
     shouldRender,
     rendered,
-    rotation,
-    targetWidth,
-    dimensions.width,
-    dimensions.height,
+    renderEpoch,
     registerTileCancel,
   ]);
 
@@ -760,6 +731,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       >
       {/* Clipped Page Surface (PDF Canvas + Crisp Tile Overlay + Loading + Strictly Aligned Selectable Text Layer) */}
       <div ref={surfaceRef} dir="ltr" className="absolute inset-0 rounded-[4px] overflow-hidden">
+        {/* Layer A: Base 1.0x GPU-scaled canvas (permanently intact underneath during zoom) */}
         <canvas
           ref={canvasRef}
           dir="ltr"
@@ -769,25 +741,23 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
           }`}
         />
 
-        {isCrispTileEligible && (
-          <canvas
-            ref={tileCanvasRef}
-            dir="ltr"
-            style={{
-              position: 'absolute',
-              left: '0px',
-              top: '0px',
-              width: '0px',
-              height: '0px',
-              display: 'none',
-              visibility: 'hidden',
-              opacity: 0,
-              backgroundColor: 'transparent',
-              zIndex: 10,
-            }}
-            className={`pointer-events-none ${TONE_CLASS[paperTone] || TONE_CLASS.original}`}
-          />
-        )}
+        {/* Layer B: Debounced High-Resolution Sharp Overlay (fades in smoothly 160ms after zoom settles) */}
+        <canvas
+          ref={hiResCanvasRef}
+          dir="ltr"
+          data-testid={`reader-hires-layer-${pageNumber}`}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            opacity: 0,
+            transition: 'opacity 150ms ease-out',
+            backgroundColor: 'transparent',
+            zIndex: 10,
+          }}
+          className={`pointer-events-none ${TONE_CLASS[paperTone] || TONE_CLASS.original}`}
+        />
 
         {!rendered && (
           <div className="absolute inset-0 flex items-center justify-center bg-[#121214]/90 text-white/40 text-xs font-mono">
@@ -795,18 +765,23 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
           </div>
         )}
 
-        {/* Selectable PDF Text Layer locked strictly to displayViewport & --scale-factor */}
+        {/* Selectable PDF Text Layer scaled smoothly from 1.0x base metrics with zero worker re-fetch */}
         {shouldRender && textItems.length > 0 && (
           <div
-            className={`reader-text-layer absolute inset-0 z-20 overflow-hidden ${
+            className={`reader-text-layer absolute top-0 left-0 z-20 overflow-hidden ${
               textLayerInteractive ? '' : 'pointer-events-none select-none'
             }`}
             data-reader-text-layer={pageNumber}
             style={{
               '--scale-factor': String(dimensions.scaleFactor),
               '--total-scale-factor': String(dimensions.scaleFactor),
-              width: `${dimensions.width}px`,
-              height: `${dimensions.height}px`,
+              width: `${stableBaseWidth}px`,
+              height: `${Math.max(1, Math.round(stableBaseWidth * pageMetrics.aspectRatio))}px`,
+              transformOrigin: '0 0',
+              transform:
+                Math.abs(dimensions.width / stableBaseWidth - 1) > 0.002
+                  ? `scale(${(dimensions.width / stableBaseWidth).toFixed(5)})`
+                  : undefined,
             }}
           >
             {textItems.map((item) => {

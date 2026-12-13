@@ -31,6 +31,7 @@ import {
   resizeObjectWith8Handles,
   resolveAnnotationHex,
   resolveFontCss,
+  resolvePageAtViewportPoint,
   shouldIgnorePalmPointer,
   snapAngleEndpoint,
   snapProportionalBox,
@@ -116,8 +117,9 @@ export default function AnnotationOverlay({
   const [erasingId, setErasingId] = useState(null);
   const [liveTransform, setLiveTransform] = useState(null); // { id, item }
   const [activeGuides, setActiveGuides] = useState(null);
-  const [crossPageDrag, setCrossPageDrag] = useState(null); // { itemId, targetPage, dxPx, dyPx, targetRect, centerClientX, centerClientY }
+  const [crossPageDrag, setCrossPageDrag] = useState(null); // { itemId, targetPage, dxPx, dyPx, elLeft, elTop, centerClientX, centerClientY }
   const crossPageDragRef = useRef(null);
+  const dragStateRef = useRef(null); // { itemId, originPage, targetPage, pointerId, elLeftAtStart, elTopAtStart, elWidthPx, elHeightPx, startClientX, startClientY, lastClientX, lastClientY }
   const [liveRotationBadge, setLiveRotationBadge] = useState(null); // number | null
   const [editingTextId, setEditingTextId] = useState(null);
   const [editingTextDraft, setEditingTextDraft] = useState('');
@@ -185,27 +187,6 @@ export default function AnnotationOverlay({
       y: (clientY - rect.top) / rect.height,
       rect,
     };
-  };
-
-  const hitTestTargetPageAtClientPoint = (clientX, clientY) => {
-    if (typeof document === 'undefined') return null;
-    const pageNodes = document.querySelectorAll('[data-page-number]');
-    for (const node of pageNodes) {
-      const pNum = Number(node.getAttribute('data-page-number'));
-      if (!Number.isFinite(pNum) || pNum < 1) continue;
-      const r = node.getBoundingClientRect();
-      if (
-        r.width > 0 &&
-        r.height > 0 &&
-        clientX >= r.left - 24 &&
-        clientX <= r.right + 24 &&
-        clientY >= r.top &&
-        clientY <= r.bottom
-      ) {
-        return { targetPage: pNum, rect: r };
-      }
-    }
-    return null;
   };
 
   const isDrawOrEraseTool = editMode && (activeTool === 'pen' || activeTool === 'eraser');
@@ -505,13 +486,34 @@ export default function AnnotationOverlay({
     const startPt = getNormPoint(e.clientX, e.clientY);
     const startBounds = getAnnotationBounds(item);
     const overlayRect = overlayRef.current?.getBoundingClientRect();
-    const initCenterNormX = startBounds
-      ? startBounds.x + startBounds.width / 2
-      : item.xNorm ?? item.x ?? startPt.x;
-    const initCenterNormY = startBounds
-      ? startBounds.y + startBounds.height / 2
-      : item.yNorm ?? item.y ?? startPt.y;
+    const oLeft = overlayRect ? overlayRect.left : 0;
+    const oTop = overlayRect ? overlayRect.top : 0;
+    const oWidth = overlayRect && overlayRect.width > 0 ? overlayRect.width : width;
+    const oHeight = overlayRect && overlayRect.height > 0 ? overlayRect.height : height;
+    const normX = startBounds ? startBounds.x : (item.xNorm ?? item.x ?? startPt.x);
+    const normY = startBounds ? startBounds.y : (item.yNorm ?? item.y ?? startPt.y);
+    const normW = startBounds ? startBounds.width : 0;
+    const normH = startBounds ? startBounds.height : 0;
+    const elLeftAtStart = oLeft + normX * oWidth;
+    const elTopAtStart = oTop + normY * oHeight;
+    const elWidthPx = normW * oWidth;
+    const elHeightPx = normH * oHeight;
+
     onDraggingStateChange?.(true);
+    dragStateRef.current = {
+      itemId: item.id,
+      originPage: pageNumber,
+      targetPage: pageNumber,
+      pointerId: e.pointerId,
+      elLeftAtStart,
+      elTopAtStart,
+      elWidthPx,
+      elHeightPx,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      lastClientX: e.clientX,
+      lastClientY: e.clientY,
+    };
     dragSessionRef.current = {
       mode: 'move',
       pointerId: e.pointerId,
@@ -519,8 +521,6 @@ export default function AnnotationOverlay({
       startPt,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      initCenterOffsetX: overlayRect ? initCenterNormX * overlayRect.width : 0,
-      initCenterOffsetY: overlayRect ? initCenterNormY * overlayRect.height : 0,
       latestItem: item,
       moved: false,
       cachedSiblings: isBoxBasedObject(item) ? collectSiblingBoxes(item.id) : [],
@@ -671,27 +671,36 @@ export default function AnnotationOverlay({
       const rawDy = rawPt.y - session.startPt.y;
       if (Math.hypot(rawDx, rawDy) > 0.003) session.moved = true;
 
-      // Cross-page hit-test using dragged element's center against rendered [data-page-number] containers
+      // Single-source-of-truth cross-page hit-test using dragged element's screen centerY
       const overlayRect = rawPt.rect;
-      const deltaClientX = e.clientX - (session.startClientX ?? e.clientX);
-      const deltaClientY = e.clientY - (session.startClientY ?? e.clientY);
-      const elemCenterClientX = overlayRect
-        ? overlayRect.left + (session.initCenterOffsetX ?? 0) + deltaClientX
-        : e.clientX;
-      const elemCenterClientY = overlayRect
-        ? overlayRect.top + (session.initCenterOffsetY ?? 0) + deltaClientY
-        : e.clientY;
+      const ds = dragStateRef.current;
+      const deltaClientX = e.clientX - (ds?.startClientX ?? session.startClientX ?? e.clientX);
+      const deltaClientY = e.clientY - (ds?.startClientY ?? session.startClientY ?? e.clientY);
+      if (ds) {
+        ds.lastClientX = e.clientX;
+        ds.lastClientY = e.clientY;
+      }
 
-      const hitTarget = hitTestTargetPageAtClientPoint(elemCenterClientX, elemCenterClientY);
-      if (hitTarget && hitTarget.targetPage !== pageNumber) {
+      const curElLeft = ds ? ds.elLeftAtStart + deltaClientX : e.clientX;
+      const curElTop = ds ? ds.elTopAtStart + deltaClientY : e.clientY;
+      const elemCenterClientX = ds ? curElLeft + ds.elWidthPx / 2 : e.clientX;
+      const elemCenterClientY = ds ? curElTop + ds.elHeightPx / 2 : e.clientY;
+
+      const resolvedTargetPage = resolvePageAtViewportPoint(elemCenterClientY) ?? pageNumber;
+      if (ds) {
+        ds.targetPage = resolvedTargetPage;
+      }
+
+      if (resolvedTargetPage !== pageNumber) {
         const scaleX = overlayRect && overlayRect.width > 0 ? width / overlayRect.width : 1;
         const scaleY = overlayRect && overlayRect.height > 0 ? height / overlayRect.height : 1;
         const nextCross = {
           itemId: session.item.id,
-          targetPage: hitTarget.targetPage,
+          targetPage: resolvedTargetPage,
           dxPx: deltaClientX * scaleX,
           dyPx: deltaClientY * scaleY,
-          targetRect: hitTarget.rect,
+          elLeft: curElLeft,
+          elTop: curElTop,
           centerClientX: elemCenterClientX,
           centerClientY: elemCenterClientY,
         };
@@ -891,7 +900,20 @@ export default function AnnotationOverlay({
     const session = dragSessionRef.current;
     if (!session || session.pointerId !== e.pointerId) return;
 
+    // Synchronously capture cross-page drag destination BEFORE clearing any refs
+    const ds = dragStateRef.current;
+    const destPage = ds?.targetPage ?? crossPageDragRef.current?.targetPage ?? pageNumber;
+    const originPage = ds?.originPage ?? pageNumber;
+    const hasCrossTransfer =
+      session.mode === 'move' &&
+      Number.isFinite(destPage) &&
+      destPage >= 1 &&
+      destPage !== originPage;
+
     dragSessionRef.current = null;
+    dragStateRef.current = null;
+    crossPageDragRef.current = null;
+    setCrossPageDrag(null);
     setLiveRotationBadge(null);
     setActiveGuides(null);
 
@@ -941,24 +963,42 @@ export default function AnnotationOverlay({
       return;
     }
 
-    if (session.mode === 'move' && crossPageDragRef.current) {
-      const cross = crossPageDragRef.current;
-      crossPageDragRef.current = null;
-      setCrossPageDrag(null);
+    if (hasCrossTransfer) {
       onDraggingStateChange?.(false);
       setLiveTransform(null);
-      const tRect = cross.targetRect;
-      const localCx =
-        tRect && tRect.width > 0
-          ? clamp01((cross.centerClientX - tRect.left) / tRect.width)
-          : 0.5;
-      const localCy =
-        tRect && tRect.height > 0
-          ? clamp01((cross.centerClientY - tRect.top) / tRect.height)
-          : 0.5;
+
+      const destEl =
+        typeof document !== 'undefined'
+          ? document.querySelector(`[data-page-number="${destPage}"]`)
+          : null;
+      const destRect = destEl?.getBoundingClientRect?.() || null;
+
+      let localCx = 0.5;
+      let localCy = 0.5;
+      if (destRect && destRect.width > 0 && destRect.height > 0 && ds) {
+        const dropClientX = Number.isFinite(e.clientX) && (e.clientX !== 0 || e.clientY !== 0)
+          ? e.clientX
+          : ds.lastClientX;
+        const dropClientY = Number.isFinite(e.clientY) && (e.clientX !== 0 || e.clientY !== 0)
+          ? e.clientY
+          : ds.lastClientY;
+        const dx = dropClientX - ds.startClientX;
+        const dy = dropClientY - ds.startClientY;
+        const elLeft = ds.elLeftAtStart + dx;
+        const elTop = ds.elTopAtStart + dy;
+        const localW = Math.min(1, Math.max(0, ds.elWidthPx / destRect.width));
+        const localH = Math.min(1, Math.max(0, ds.elHeightPx / destRect.height));
+        const rawLeft = (elLeft - destRect.left) / destRect.width;
+        const rawTop = (elTop - destRect.top) / destRect.height;
+        const clampedLeft = Math.max(0, Math.min(1 - localW, rawLeft));
+        const clampedTop = Math.max(0, Math.min(1 - localH, rawTop));
+        localCx = clamp01(clampedLeft + localW / 2);
+        localCy = clamp01(clampedTop + localH / 2);
+      }
+
       const transferred = transferAnnotationToPage(
         session.item,
-        cross.targetPage,
+        destPage,
         localCx,
         localCy
       );
@@ -975,10 +1015,6 @@ export default function AnnotationOverlay({
     }
 
     onDraggingStateChange?.(false);
-    if (crossPageDragRef.current) {
-      crossPageDragRef.current = null;
-      setCrossPageDrag(null);
-    }
 
     if (
       (session.mode === 'move' ||
@@ -1150,6 +1186,7 @@ export default function AnnotationOverlay({
       onPointerMove={handleSurfacePointerMove}
       onPointerUp={handleSurfacePointerUp}
       onPointerCancel={handleSurfacePointerUp}
+      onLostPointerCapture={handleSurfacePointerUp}
       style={{
         touchAction: isDrawOrEraseTool || isShapeTool || activelyTransforming ? 'none' : 'auto',
       }}
@@ -1517,7 +1554,7 @@ export default function AnnotationOverlay({
             ? `rotate(${rot}deg)`
             : undefined;
         const crossHaloClass = isCrossTarget
-          ? 'ring-2 ring-[#DC2626] shadow-[0_0_24px_rgba(220,38,38,0.7)] rounded-lg'
+          ? 'ring-2 ring-[#DC2626] shadow-[0_0_24px_rgba(220,38,38,0.75)] rounded-lg'
           : '';
         const commonBoxStyle = {
           left: `${xNorm * width}px`,

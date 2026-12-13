@@ -888,6 +888,46 @@ export function duplicateAnnotation(item) {
 }
 
 /**
+ * Single-source-of-truth DOM-geometric page resolver.
+ * Queries all `[data-page-number]` elements inside `container` (or `document`),
+ * measures each element's `getBoundingClientRect()`, and returns the page number
+ * whose vertical range `[rect.top, rect.bottom]` contains `clientY` (or whose
+ * vertical center is closest to `clientY`, handling page gaps seamlessly).
+ */
+export function resolvePageAtViewportPoint(clientY, container = null) {
+  if (typeof document === 'undefined' || !Number.isFinite(clientY)) return null;
+  const root = container && typeof container.querySelectorAll === 'function' ? container : document;
+  const nodes = root.querySelectorAll('[data-page-number]');
+  if (!nodes || nodes.length === 0) return null;
+
+  let closestPage = null;
+  let closestDist = Infinity;
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    const pNum = Number(node.getAttribute('data-page-number'));
+    if (!Number.isFinite(pNum) || pNum < 1) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.height <= 0 || rect.width <= 0) continue;
+
+    // Pass 1: exact vertical containment wins immediately
+    if (clientY >= rect.top && clientY <= rect.bottom) {
+      return Math.floor(pNum);
+    }
+
+    // Pass 2: track nearest vertical center for page gaps / overscroll
+    const centerY = rect.top + rect.height / 2;
+    const dist = Math.abs(centerY - clientY);
+    if (dist < closestDist) {
+      closestDist = dist;
+      closestPage = Math.floor(pNum);
+    }
+  }
+
+  return closestPage;
+}
+
+/**
  * Computes the next strictly monotonic top-of-stack zIndex for a specific page
  * so any created, pasted, or cross-page transferred element always renders on top.
  */
