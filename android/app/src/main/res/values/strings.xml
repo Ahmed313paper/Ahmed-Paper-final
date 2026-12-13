@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Ahmed\'s Paper</string>
+    <string name="title_activity_main">Ahmed\'s Paper</string>
+    <string name="package_name">com.mirva.ahmedpaper</string>
+    <string name="custom_url_scheme">com.mirva.ahmedpaper</string>
+</resources>

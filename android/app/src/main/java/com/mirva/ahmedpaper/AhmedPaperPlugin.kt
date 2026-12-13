@@ -1,0 +1,1087 @@
+package com.mirva.ahmedpaper
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.util.Base64
+import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.getcapacitor.Bridge
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipFile
+
+/**
+ * MIRVA — Ahmed's Paper Native Capacitor Plugin (`AhmedPaperNative`).
+ * Provides offline-first native Android document intake, device library scanning,
+ * persistent Download/MIRVA/AhmedsPaper output saving, FileProvider sharing,
+ * APK self-update installation, and single-pulse debounced haptics.
+ */
+@CapacitorPlugin(name = "AhmedPaperNative")
+class AhmedPaperPlugin : Plugin() {
+
+    private val ioExecutor: ExecutorService = Executors.newCachedThreadPool()
+    private val lastVibrateElapsedMs = AtomicLong(0L)
+
+    data class PendingIntentItem(
+        val uri: Uri,
+        val declaredMimeType: String?
+    )
+
+    private data class ResolvedDocMeta(
+        val mimeType: String,
+        val extension: String
+    )
+
+    private data class ScannedFileEntry(
+        val name: String,
+        val path: String,
+        val webUrl: String,
+        val extension: String,
+        val mimeType: String,
+        val size: Long,
+        val lastModified: Long,
+        val folderName: String,
+        val folderPath: String,
+        val relativeFolder: String
+    )
+
+    companion object {
+        private const val VIBRATE_COOLDOWN_MS = 350L
+        private const val VIBRATE_DURATION_MS = 18L
+        private const val MAX_SCAN_DEPTH = 8
+        private const val MAX_REDIRECTS = 5
+        private const val OUTPUT_RELATIVE_ROOT = "MIRVA/AhmedsPaper"
+
+        private val SUPPORTED_EXTENSIONS = setOf("pdf", "docx", "doc", "pptx", "ppt")
+        private val EXCLUDED_DIR_NAMES = setOf(
+            "cache",
+            "code_cache",
+            "thumbnails",
+            "lost+found",
+            "node_modules",
+            "trash",
+            ".trash",
+            ".thumbnails"
+        )
+
+        private val pendingQueue = ConcurrentLinkedQueue<PendingIntentItem>()
+
+        fun enqueueIncomingIntent(intent: Intent?): Int {
+            if (intent == null) return 0
+            val action = intent.action ?: return 0
+            val declaredMime = intent.type
+            var added = 0
+
+            when (action) {
+                Intent.ACTION_VIEW -> {
+                    val uri = intent.data
+                    if (uri != null) {
+                        pendingQueue.add(PendingIntentItem(uri, declaredMime))
+                        added++
+                    }
+                }
+                Intent.ACTION_SEND -> {
+                    val uri = getParcelableUriExtra(intent, Intent.EXTRA_STREAM) ?: intent.data
+                    if (uri != null) {
+                        pendingQueue.add(PendingIntentItem(uri, declaredMime))
+                        added++
+                    }
+                }
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    val uris = getParcelableUriListExtra(intent, Intent.EXTRA_STREAM)
+                    if (!uris.isNullOrEmpty()) {
+                        for (uri in uris) {
+                            pendingQueue.add(PendingIntentItem(uri, declaredMime))
+                            added++
+                        }
+                    }
+                }
+            }
+            return added
+        }
+
+        @Suppress("DEPRECATION")
+        private fun getParcelableUriExtra(intent: Intent, key: String): Uri? {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(key, Uri::class.java)
+            } else {
+                intent.getParcelableExtra(key)
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        private fun getParcelableUriListExtra(intent: Intent, key: String): ArrayList<Uri>? {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(key, Uri::class.java)
+            } else {
+                intent.getParcelableArrayListExtra(key)
+            }
+        }
+    }
+
+    override fun handleOnDestroy() {
+        super.handleOnDestroy()
+        ioExecutor.shutdownNow()
+    }
+
+    fun notifyIncomingDocumentReady(queuedCount: Int) {
+        val payload = JSObject().apply {
+            put("queuedCount", queuedCount)
+        }
+        notifyListeners("incomingDocument", payload, true)
+    }
+
+    /**
+     * Consumes the next incoming content:// or file:// document intent, copies it on an IO thread
+     * into local cache, detects true document type via magic bytes (PDF / DOCX / PPTX / DOC / PPT / Image),
+     * and returns { path, webUrl, name, mimeType, size }.
+     */
+    @PluginMethod
+    fun getLaunchIntentDocument(call: PluginCall) {
+        val item = pendingQueue.poll()
+        if (item == null) {
+            val empty = JSObject().apply {
+                put("hasDocument", false)
+                put("path", JSONObject.NULL)
+                put("webUrl", JSONObject.NULL)
+                put("name", JSONObject.NULL)
+                put("mimeType", JSONObject.NULL)
+                put("size", 0)
+                put("remainingCount", 0)
+            }
+            call.resolve(empty)
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                val copied = copyIncomingUriToCache(item.uri, item.declaredMimeType)
+                val result = JSObject().apply {
+                    put("hasDocument", true)
+                    put("path", copied.absolutePath)
+                    put("webUrl", toCapacitorWebUrl(copied))
+                    put("name", copied.name)
+                    put("mimeType", detectDocumentMeta(copied, copied.name, item.declaredMimeType).mimeType)
+                    put("size", copied.length())
+                    put("remainingCount", pendingQueue.size)
+                }
+                call.resolve(result)
+            } catch (e: Exception) {
+                call.reject("Failed to read incoming document: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Scans shared device storage folders (excluding Android/data, Android/obb, and hidden cache folders)
+     * for .pdf, .docx, .doc, .pptx, and .ppt files, returning metadata grouped by folder with format counts.
+     */
+    @PluginMethod
+    fun scanDeviceDocuments(call: PluginCall) {
+        ioExecutor.execute {
+            try {
+                val root = Environment.getExternalStorageDirectory()
+                val rootCanonical = try {
+                    root.canonicalPath
+                } catch (_: Exception) {
+                    root.absolutePath
+                }
+
+                val visitedDirs = HashSet<String>()
+                val allFiles = ArrayList<ScannedFileEntry>()
+                val totalCounts = mutableMapOf(
+                    "pdf" to 0,
+                    "docx" to 0,
+                    "doc" to 0,
+                    "pptx" to 0,
+                    "ppt" to 0
+                )
+
+                if (root.exists() && root.isDirectory) {
+                    scanDirectoryRecursive(
+                        dir = root,
+                        rootPath = rootCanonical,
+                        depth = 0,
+                        visitedDirs = visitedDirs,
+                        outFiles = allFiles,
+                        totalCounts = totalCounts
+                    )
+                }
+
+                allFiles.sortByDescending { it.lastModified }
+
+                val grouped = LinkedHashMap<String, MutableList<ScannedFileEntry>>()
+                for (entry in allFiles) {
+                    grouped.getOrPut(entry.folderPath) { ArrayList() }.add(entry)
+                }
+
+                val foldersArray = JSArray()
+                for ((folderPath, entries) in grouped) {
+                    val folderCounts = mutableMapOf(
+                        "pdf" to 0,
+                        "docx" to 0,
+                        "doc" to 0,
+                        "pptx" to 0,
+                        "ppt" to 0
+                    )
+                    val folderFilesArray = JSArray()
+                    for (entry in entries) {
+                        folderCounts[entry.extension] = (folderCounts[entry.extension] ?: 0) + 1
+                        folderFilesArray.put(entry.toJSObject())
+                    }
+                    val first = entries.first()
+                    val folderObj = JSObject().apply {
+                        put("folderPath", folderPath)
+                        put("folderName", first.folderName)
+                        put("relativePath", first.relativeFolder)
+                        put("total", entries.size)
+                        put("counts", mapToJSObject(folderCounts))
+                        put("files", folderFilesArray)
+                    }
+                    foldersArray.put(folderObj)
+                }
+
+                val flatFilesArray = JSArray()
+                for (entry in allFiles) {
+                    flatFilesArray.put(entry.toJSObject())
+                }
+
+                val response = JSObject().apply {
+                    put("totalFiles", allFiles.size)
+                    put("counts", mapToJSObject(totalCounts))
+                    put("folders", foldersArray)
+                    put("files", flatFilesArray)
+                    put("hasAllFilesAccess", hasFullStorageAccess())
+                }
+                call.resolve(response)
+            } catch (e: Exception) {
+                call.reject("Failed to scan device documents: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Writes studio outputs (split, merge, crop, lock, converted files, scanned PDFs)
+     * into /storage/emulated/0/Download/MIRVA/AhmedsPaper/<subFolder> and triggers MediaScanner.
+     */
+    @PluginMethod
+    fun saveOutputDocument(call: PluginCall) {
+        val sourcePayload = call.getString("base64OrTempPath")
+            ?: call.getString("tempPath")
+            ?: call.getString("base64")
+            ?: call.getString("data")
+        val rawFileName = call.getString("fileName")
+        val rawSubFolder = call.getString("subFolder") ?: ""
+
+        if (sourcePayload.isNullOrBlank()) {
+            call.reject("Missing base64OrTempPath payload")
+            return
+        }
+        if (rawFileName.isNullOrBlank()) {
+            call.reject("Missing fileName")
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                val downloadsDir =
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val mirvaBaseDir = File(downloadsDir, OUTPUT_RELATIVE_ROOT)
+                val cleanSubFolder = sanitizeSubFolder(rawSubFolder)
+                val targetDir = if (cleanSubFolder.isNotEmpty()) {
+                    File(mirvaBaseDir, cleanSubFolder)
+                } else {
+                    mirvaBaseDir
+                }
+
+                if (!targetDir.exists() && !targetDir.mkdirs()) {
+                    throw IllegalStateException("Unable to create output directory: ${targetDir.absolutePath}")
+                }
+
+                val safeName = sanitizeFileName(rawFileName)
+                val destFile = resolveUniqueFile(targetDir, safeName)
+
+                val normalizedPathCandidate = sourcePayload.removePrefix("file://")
+                val sourceFile = File(normalizedPathCandidate)
+                if (
+                    !sourcePayload.startsWith("data:") &&
+                    sourcePayload.length < 4096 &&
+                    sourceFile.exists() &&
+                    sourceFile.isFile
+                ) {
+                    FileInputStream(sourceFile).use { input ->
+                        FileOutputStream(destFile).use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                        }
+                    }
+                } else {
+                    val pureBase64 = if (sourcePayload.contains(",")) {
+                        sourcePayload.substringAfter(",")
+                    } else {
+                        sourcePayload
+                    }
+                    val bytes = Base64.decode(pureBase64, Base64.DEFAULT)
+                    FileOutputStream(destFile).use { output ->
+                        output.write(bytes)
+                        output.flush()
+                    }
+                }
+
+                val mimeType = mimeTypeFromExtension(destFile.extension.lowercase(Locale.ROOT))
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf(mimeType),
+                    null
+                )
+
+                val result = JSObject().apply {
+                    put("path", destFile.absolutePath)
+                    put("webUrl", toCapacitorWebUrl(destFile))
+                    put("name", destFile.name)
+                    put("mimeType", mimeType)
+                    put("size", destFile.length())
+                    put("folder", targetDir.absolutePath)
+                }
+                call.resolve(result)
+            } catch (e: Exception) {
+                call.reject("Failed to save output document: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Shares a local document using Android FileProvider and system share sheet.
+     */
+    @PluginMethod
+    fun shareFile(call: PluginCall) {
+        val rawPath = call.getString("path")
+        if (rawPath.isNullOrBlank()) {
+            call.reject("Missing path")
+            return
+        }
+        val requestedMime = call.getString("mimeType")
+        val chooserTitle = call.getString("title") ?: "Share Document"
+
+        ioExecutor.execute {
+            try {
+                val inputFile = File(rawPath.removePrefix("file://"))
+                if (!inputFile.exists() || !inputFile.isFile) {
+                    call.reject("File not found: $rawPath")
+                    return@execute
+                }
+
+                val mimeType = if (!requestedMime.isNullOrBlank()) {
+                    requestedMime
+                } else {
+                    mimeTypeFromExtension(inputFile.extension.lowercase(Locale.ROOT))
+                }
+
+                val authority = "${context.packageName}.fileprovider"
+                val contentUri = try {
+                    FileProvider.getUriForFile(context, authority, inputFile)
+                } catch (_: IllegalArgumentException) {
+                    val shareCacheDir = File(context.cacheDir, "shared_out").apply { mkdirs() }
+                    val staged = File(shareCacheDir, sanitizeFileName(inputFile.name))
+                    inputFile.copyTo(staged, overwrite = true)
+                    FileProvider.getUriForFile(context, authority, staged)
+                }
+
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = mimeType
+                    putExtra(Intent.EXTRA_STREAM, contentUri)
+                    putExtra(Intent.EXTRA_SUBJECT, inputFile.name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+
+                activity.runOnUiThread {
+                    try {
+                        activity.startActivity(chooser)
+                        val result = JSObject().apply {
+                            put("shared", true)
+                            put("path", inputFile.absolutePath)
+                            put("mimeType", mimeType)
+                        }
+                        call.resolve(result)
+                    } catch (uiEx: Exception) {
+                        call.reject("Failed to launch share sheet: ${uiEx.message}", uiEx)
+                    }
+                }
+            } catch (e: Exception) {
+                call.reject("Failed to share file: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Downloads an APK release from the central Ahmed313paper/project updater into cache/updates/
+     * and launches the Android package installer via FileProvider.
+     */
+    @PluginMethod
+    fun downloadAndInstallApk(call: PluginCall) {
+        val urlString = call.getString("url")?.trim()
+        val version = call.getString("version")?.trim().orEmpty().ifEmpty { "latest" }
+
+        if (urlString.isNullOrBlank() || (!urlString.startsWith("https://") && !urlString.startsWith("http://"))) {
+            call.reject("Invalid APK download URL")
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            activity.runOnUiThread {
+                try {
+                    val settingsIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(settingsIntent)
+                    val res = JSObject().apply {
+                        put("started", false)
+                        put("needsInstallPermission", true)
+                        put("version", version)
+                    }
+                    call.resolve(res)
+                } catch (e: Exception) {
+                    call.reject("Install unknown apps permission required: ${e.message}", e)
+                }
+            }
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+                val safeVersion = version.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val apkFile = File(updatesDir, "AhmedPaper-v$safeVersion.apk")
+
+                downloadUrlWithRedirects(urlString, apkFile)
+
+                if (!apkFile.exists() || apkFile.length() < 1024 || !isZipMagic(apkFile)) {
+                    apkFile.delete()
+                    call.reject("Downloaded file is not a valid APK archive")
+                    return@execute
+                }
+
+                val authority = "${context.packageName}.fileprovider"
+                val apkUri = FileProvider.getUriForFile(context, authority, apkFile)
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+
+                activity.runOnUiThread {
+                    try {
+                        activity.startActivity(installIntent)
+                        val res = JSObject().apply {
+                            put("started", true)
+                            put("needsInstallPermission", false)
+                            put("path", apkFile.absolutePath)
+                            put("version", version)
+                            put("size", apkFile.length())
+                        }
+                        call.resolve(res)
+                    } catch (e: Exception) {
+                        call.reject("Failed to launch APK installer: ${e.message}", e)
+                    }
+                }
+            } catch (e: Exception) {
+                call.reject("APK download failed: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Emits strictly a single 18ms one-shot haptic pulse guarded by an atomic 350ms cooldown.
+     */
+    @PluginMethod
+    fun vibrateOnce(call: PluginCall) {
+        val now = SystemClock.elapsedRealtime()
+        val previous = lastVibrateElapsedMs.get()
+        if (now - previous < VIBRATE_COOLDOWN_MS) {
+            val res = JSObject().apply {
+                put("vibrated", false)
+                put("throttled", true)
+            }
+            call.resolve(res)
+            return
+        }
+        if (!lastVibrateElapsedMs.compareAndSet(previous, now)) {
+            val res = JSObject().apply {
+                put("vibrated", false)
+                put("throttled", true)
+            }
+            call.resolve(res)
+            return
+        }
+
+        try {
+            val vibrator = getSystemVibrator()
+            if (vibrator != null && vibrator.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val effect = VibrationEffect.createOneShot(
+                        VIBRATE_DURATION_MS,
+                        VibrationEffect.DEFAULT_AMPLITUDE
+                    )
+                    vibrator.vibrate(effect)
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(VIBRATE_DURATION_MS)
+                }
+                val res = JSObject().apply {
+                    put("vibrated", true)
+                    put("throttled", false)
+                    put("durationMs", VIBRATE_DURATION_MS)
+                }
+                call.resolve(res)
+            } else {
+                val res = JSObject().apply {
+                    put("vibrated", false)
+                    put("throttled", false)
+                }
+                call.resolve(res)
+            }
+        } catch (e: Exception) {
+            val res = JSObject().apply {
+                put("vibrated", false)
+                put("error", e.message)
+            }
+            call.resolve(res)
+        }
+    }
+
+    /**
+     * Checks whether all-files storage permission is currently granted.
+     */
+    @PluginMethod
+    fun checkStorageAccess(call: PluginCall) {
+        val res = JSObject().apply {
+            put("granted", hasFullStorageAccess())
+            put("sdkInt", Build.VERSION.SDK_INT)
+        }
+        call.resolve(res)
+    }
+
+    /**
+     * Opens system All Files Access settings on Android 11+ when MANAGE_EXTERNAL_STORAGE is needed.
+     */
+    @PluginMethod
+    fun requestStorageAccess(call: PluginCall) {
+        if (hasFullStorageAccess()) {
+            call.resolve(JSObject().apply { put("granted", true) })
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity.runOnUiThread {
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                    activity.startActivity(intent)
+                    call.resolve(JSObject().apply {
+                        put("granted", false)
+                        put("openedSettings", true)
+                    })
+                } catch (_: Exception) {
+                    val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    activity.startActivity(fallback)
+                    call.resolve(JSObject().apply {
+                        put("granted", false)
+                        put("openedSettings", true)
+                    })
+                }
+            }
+        } else {
+            call.resolve(JSObject().apply {
+                put("granted", hasFullStorageAccess())
+                put("openedSettings", false)
+            })
+        }
+    }
+
+    /**
+     * Cleanly exits or minimizes the native Android activity after JS confirms back-to-exit.
+     */
+    @PluginMethod
+    fun exitApp(call: PluginCall) {
+        activity.runOnUiThread {
+            activity.moveTaskToBack(true)
+            call.resolve(JSObject().apply { put("exited", true) })
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal Helpers
+    // -------------------------------------------------------------------------
+
+    private fun copyIncomingUriToCache(uri: Uri, declaredMime: String?): File {
+        val resolver = context.contentResolver
+        val rawDisplayName = queryDisplayName(uri) ?: fallbackNameFromUri(uri)
+        val cacheDir = File(context.cacheDir, "incoming_docs").apply { mkdirs() }
+
+        val tempFile = File(cacheDir, "incoming_${System.currentTimeMillis()}_${System.nanoTime()}.tmp")
+        val inputStream = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            FileInputStream(File(uri.path!!))
+        } else {
+            resolver.openInputStream(uri)
+                ?: throw IllegalStateException("Cannot open input stream for URI: $uri")
+        }
+
+        inputStream.use { input ->
+            FileOutputStream(tempFile).use { output ->
+                input.copyTo(output, bufferSize = 64 * 1024)
+                output.flush()
+            }
+        }
+
+        val resolvedMeta = detectDocumentMeta(tempFile, rawDisplayName, declaredMime)
+        val sanitizedBase = sanitizeFileName(rawDisplayName)
+        val finalName = ensureExtension(sanitizedBase, resolvedMeta.extension)
+        val finalFile = resolveUniqueFile(cacheDir, finalName)
+
+        if (!tempFile.renameTo(finalFile)) {
+            tempFile.copyTo(finalFile, overwrite = true)
+            tempFile.delete()
+        }
+        return finalFile
+    }
+
+    private fun detectDocumentMeta(file: File, fileName: String, declaredMime: String?): ResolvedDocMeta {
+        val header = ByteArray(1024)
+        val bytesRead = try {
+            FileInputStream(file).use { it.read(header) }
+        } catch (_: Exception) {
+            0
+        }
+
+        // 1) PDF magic bytes (%PDF-) within first 1024 bytes
+        if (containsPdfMagic(header, bytesRead)) {
+            return ResolvedDocMeta("application/pdf", "pdf")
+        }
+
+        // 2) ZIP / OOXML magic bytes (PK..) -> inspect entries for DOCX vs PPTX
+        if (bytesRead >= 4 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()) {
+            val ooxml = inspectOoxmlZip(file)
+            if (ooxml != null) {
+                return ooxml
+            }
+        }
+
+        // 3) Legacy OLE2 Compound Document (.doc / .ppt)
+        if (
+            bytesRead >= 8 &&
+            header[0] == 0xD0.toByte() && header[1] == 0xCF.toByte() &&
+            header[2] == 0x11.toByte() && header[3] == 0xE0.toByte()
+        ) {
+            val lowerName = fileName.lowercase(Locale.ROOT)
+            val lowerMime = declaredMime.orEmpty().lowercase(Locale.ROOT)
+            return if (lowerName.endsWith(".ppt") || lowerMime.contains("powerpoint")) {
+                ResolvedDocMeta("application/vnd.ms-powerpoint", "ppt")
+            } else {
+                ResolvedDocMeta("application/msword", "doc")
+            }
+        }
+
+        // 4) Image magic bytes (JPEG / PNG / WebP)
+        if (bytesRead >= 3 && header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() && header[2] == 0xFF.toByte()) {
+            return ResolvedDocMeta("image/jpeg", "jpg")
+        }
+        if (
+            bytesRead >= 8 &&
+            header[0] == 0x89.toByte() && header[1] == 0x50.toByte() &&
+            header[2] == 0x4E.toByte() && header[3] == 0x47.toByte()
+        ) {
+            return ResolvedDocMeta("image/png", "png")
+        }
+        if (
+            bytesRead >= 12 &&
+            header[0] == 0x52.toByte() && header[1] == 0x49.toByte() &&
+            header[2] == 0x46.toByte() && header[3] == 0x46.toByte() &&
+            header[8] == 0x57.toByte() && header[9] == 0x45.toByte() &&
+            header[10] == 0x42.toByte() && header[11] == 0x50.toByte()
+        ) {
+            return ResolvedDocMeta("image/webp", "webp")
+        }
+
+        // 5) Fallback to filename extension or declared MIME
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext.isNotEmpty() && ext.length <= 6) {
+            return ResolvedDocMeta(mimeTypeFromExtension(ext), ext)
+        }
+        if (!declaredMime.isNullOrBlank()) {
+            val mappedExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(declaredMime) ?: "bin"
+            return ResolvedDocMeta(declaredMime, mappedExt)
+        }
+        return ResolvedDocMeta("application/octet-stream", "bin")
+    }
+
+    private fun containsPdfMagic(bytes: ByteArray, length: Int): Boolean {
+        if (length < 5) return false
+        val limit = minOf(length - 5, 1019)
+        for (i in 0..limit) {
+            if (
+                bytes[i] == 0x25.toByte() && // %
+                bytes[i + 1] == 0x50.toByte() && // P
+                bytes[i + 2] == 0x44.toByte() && // D
+                bytes[i + 3] == 0x46.toByte() && // F
+                bytes[i + 4] == 0x2D.toByte() // -
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun inspectOoxmlZip(file: File): ResolvedDocMeta? {
+        return try {
+            ZipFile(file).use { zip ->
+                when {
+                    zip.getEntry("word/document.xml") != null -> ResolvedDocMeta(
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "docx"
+                    )
+                    zip.getEntry("ppt/presentation.xml") != null -> ResolvedDocMeta(
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        "pptx"
+                    )
+                    else -> null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isZipMagic(file: File): Boolean {
+        return try {
+            FileInputStream(file).use { input ->
+                val sig = ByteArray(2)
+                input.read(sig) == 2 && sig[0] == 0x50.toByte() && sig[1] == 0x4B.toByte()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun scanDirectoryRecursive(
+        dir: File,
+        rootPath: String,
+        depth: Int,
+        visitedDirs: MutableSet<String>,
+        outFiles: MutableList<ScannedFileEntry>,
+        totalCounts: MutableMap<String, Int>
+    ) {
+        if (depth > MAX_SCAN_DEPTH) return
+        val canonical = try {
+            dir.canonicalPath
+        } catch (_: Exception) {
+            dir.absolutePath
+        }
+        if (!visitedDirs.add(canonical)) return
+
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            val name = child.name
+            if (name.startsWith(".")) continue
+
+            if (child.isDirectory) {
+                val lowerName = name.lowercase(Locale.ROOT)
+                if (lowerName in EXCLUDED_DIR_NAMES) continue
+
+                val relPath = child.absolutePath.removePrefix(rootPath).trimStart('/')
+                val lowerRel = relPath.lowercase(Locale.ROOT)
+                if (
+                    lowerRel == "android/data" ||
+                    lowerRel.startsWith("android/data/") ||
+                    lowerRel == "android/obb" ||
+                    lowerRel.startsWith("android/obb/")
+                ) {
+                    continue
+                }
+
+                scanDirectoryRecursive(
+                    dir = child,
+                    rootPath = rootPath,
+                    depth = depth + 1,
+                    visitedDirs = visitedDirs,
+                    outFiles = outFiles,
+                    totalCounts = totalCounts
+                )
+            } else if (child.isFile && child.length() > 0L) {
+                val ext = child.extension.lowercase(Locale.ROOT)
+                if (ext !in SUPPORTED_EXTENSIONS) continue
+
+                val parentFile = child.parentFile
+                val folderPath = parentFile?.absolutePath ?: rootPath
+                val relativeFolder = folderPath
+                    .removePrefix(rootPath)
+                    .trimStart('/')
+                    .ifEmpty { "Internal Storage" }
+                val folderName = if (folderPath == rootPath) {
+                    "Internal Storage"
+                } else {
+                    parentFile?.name ?: "Internal Storage"
+                }
+
+                totalCounts[ext] = (totalCounts[ext] ?: 0) + 1
+                outFiles.add(
+                    ScannedFileEntry(
+                        name = name,
+                        path = child.absolutePath,
+                        webUrl = toCapacitorWebUrl(child),
+                        extension = ext,
+                        mimeType = mimeTypeFromExtension(ext),
+                        size = child.length(),
+                        lastModified = child.lastModified(),
+                        folderName = folderName,
+                        folderPath = folderPath,
+                        relativeFolder = relativeFolder
+                    )
+                )
+            }
+        }
+    }
+
+    private fun downloadUrlWithRedirects(initialUrl: String, destFile: File) {
+        var currentUrl = initialUrl
+        var redirects = 0
+
+        while (redirects <= MAX_REDIRECTS) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "AhmedsPaper/4.0.0 (Android; MIRVA)")
+            }
+
+            try {
+                val code = conn.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val location = conn.getHeaderField("Location")
+                        ?: throw IllegalStateException("Redirect missing Location header")
+                    currentUrl = URL(URL(currentUrl), location).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP error $code downloading APK")
+                }
+
+                val totalBytes = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+                var downloadedBytes = 0L
+                var lastProgressEmit = 0L
+
+                BufferedInputStream(conn.inputStream).use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloadedBytes += read
+
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastProgressEmit >= 200L) {
+                                lastProgressEmit = now
+                                val progress = if (totalBytes > 0L) {
+                                    ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                } else {
+                                    -1
+                                }
+                                notifyListeners(
+                                    "apkDownloadProgress",
+                                    JSObject().apply {
+                                        put("downloadedBytes", downloadedBytes)
+                                        put("totalBytes", totalBytes)
+                                        put("progress", progress)
+                                    }
+                                )
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                return
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IllegalStateException("Too many redirects while downloading APK")
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        if (uri.scheme != "content") return null
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fallbackNameFromUri(uri: Uri): String {
+        val segment = uri.lastPathSegment?.substringAfterLast('/')?.trim()
+        return if (!segment.isNullOrBlank()) segment else "shared_document"
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trim()
+            .trimStart('.')
+        return if (cleaned.isEmpty()) "document" else cleaned
+    }
+
+    private fun sanitizeSubFolder(raw: String): String {
+        return raw
+            .replace('\\', '/')
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .joinToString("/") { sanitizeFileName(it) }
+    }
+
+    private fun ensureExtension(fileName: String, ext: String): String {
+        if (ext.isBlank() || ext == "bin") return fileName
+        return if (fileName.lowercase(Locale.ROOT).endsWith(".$ext")) {
+            fileName
+        } else {
+            val dotIdx = fileName.lastIndexOf('.')
+            val base = if (dotIdx > 0 && fileName.length - dotIdx <= 6) {
+                fileName.substring(0, dotIdx)
+            } else {
+                fileName
+            }
+            "$base.$ext"
+        }
+    }
+
+    private fun resolveUniqueFile(dir: File, fileName: String): File {
+        var candidate = File(dir, fileName)
+        if (!candidate.exists()) return candidate
+
+        val dotIdx = fileName.lastIndexOf('.')
+        val base = if (dotIdx > 0) fileName.substring(0, dotIdx) else fileName
+        val ext = if (dotIdx > 0) fileName.substring(dotIdx) else ""
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "${base}_$counter$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    private fun toCapacitorWebUrl(file: File): String {
+        val localUrl = bridge?.localUrl ?: "https://localhost"
+        val encodedPath = Uri.encode(file.absolutePath, "/")
+        return "$localUrl${Bridge.CAPACITOR_FILE_START}$encodedPath"
+    }
+
+    private fun hasFullStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun getSystemVibrator(): Vibrator? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            manager?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
+    private fun mimeTypeFromExtension(ext: String): String {
+        return when (ext.lowercase(Locale.ROOT)) {
+            "pdf" -> "application/pdf"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "doc" -> "application/msword"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "apk" -> "application/vnd.android.package-archive"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: "application/octet-stream"
+        }
+    }
+
+    private fun mapToJSObject(map: Map<String, Int>): JSObject {
+        val obj = JSObject()
+        for ((k, v) in map) {
+            obj.put(k, v)
+        }
+        return obj
+    }
+
+    private fun ScannedFileEntry.toJSObject(): JSObject {
+        return JSObject().apply {
+            put("name", name)
+            put("path", path)
+            put("webUrl", webUrl)
+            put("extension", extension)
+            put("mimeType", mimeType)
+            put("size", size)
+            put("lastModified", lastModified)
+            put("folderName", folderName)
+            put("folderPath", folderPath)
+            put("relativeFolder", relativeFolder)
+        }
+    }
+}
