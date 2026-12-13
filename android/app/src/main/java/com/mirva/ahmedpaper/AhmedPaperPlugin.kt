@@ -26,6 +26,9 @@ import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.getcapacitor.Bridge
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -1482,6 +1485,36 @@ class AhmedPaperPlugin : Plugin() {
             sb.append(String.format(Locale.ROOT, "%02x", b))
         }
         return sb.toString()
+    }
+
+    /**
+     * Shows or hides Android system Status Bar (time/battery) and bottom Navigation/Gesture Bar
+     * cleanly on the UI thread for true 2-stage edge-to-edge full-screen reading.
+     */
+    @PluginMethod
+    fun setSystemBarsVisible(call: PluginCall) {
+        val visible = call.getBoolean("visible", true) ?: true
+        val act = activity
+        if (act == null || act.isFinishing) {
+            call.resolve(JSObject().apply { put("visible", visible) })
+            return
+        }
+        act.runOnUiThread {
+            try {
+                val window = act.window
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                if (!visible) {
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            } catch (_: Throwable) {
+                // Ignore window controller errors on restricted OEM shells
+            }
+            call.resolve(JSObject().apply { put("visible", visible) })
+        }
     }
 
     private fun toCapacitorWebUrl(file: File): String {

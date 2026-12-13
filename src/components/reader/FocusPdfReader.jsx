@@ -120,6 +120,7 @@ import { createWakeLockController } from '../../utils/wakeLockEngine.js';
 import { useI18n } from '../../utils/i18n.js';
 import { useSaveGeneratedDocument } from '../../utils/pipelineContext.js';
 import { triggerHaptic } from '../../utils/useIsInstalledApp.js';
+import { setSystemBarsVisible } from '../../utils/ahmedPaperNative.ts';
 import ModuleErrorBoundary from '../ModuleErrorBoundary.jsx';
 import ReaderPageCanvas from './ReaderPageCanvas.jsx';
 import SelectionHighlightPill from './SelectionHighlightPill.jsx';
@@ -260,6 +261,9 @@ export default function FocusPdfReader({
 
   // Chrome & immersive reading state
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [systemBarsHidden, setSystemBarsHidden] = useState(false);
+  const systemBarsHiddenRef = useRef(false);
+  const stage2HideTimerRef = useRef(null);
   const [readerMode, setReaderMode] = useState('read'); // 'read' | 'edit'
 
   // V2.7/V2.9 Edit Studio state
@@ -2786,6 +2790,70 @@ export default function FocusPdfReader({
     ]
   );
 
+  // Unified Two-Stage Full-Screen Scroll Auto-Hide across PDF, DOCX, and PPTX (Portrait & Landscape):
+  // Stage 1 (0ms -> 500ms): Immediately hide Android Status Bar & bottom white gesture bar (zero top gap)
+  // Stage 2 (500ms later, even if scrolling stops): Smoothly hide both app top & bottom toolbars edge-to-edge
+  const triggerTwoStageScrollAutoHide = useCallback(() => {
+    if (isEditModeRef.current || isLaserModeRef.current || chromeModalOpenRef.current) {
+      return;
+    }
+    if (!systemBarsHiddenRef.current) {
+      systemBarsHiddenRef.current = true;
+      setSystemBarsHidden(true);
+      setSystemBarsVisible(false).catch(() => {});
+    }
+    if (chromeVisibleRef.current && !stage2HideTimerRef.current) {
+      stage2HideTimerRef.current = window.setTimeout(() => {
+        stage2HideTimerRef.current = null;
+        if (!isEditModeRef.current && !chromeModalOpenRef.current) {
+          setChromeVisible(false);
+        }
+      }, 500);
+    }
+  }, []);
+
+  // Single-Tap toggles app top & bottom toolbars cleanly in/out of full-screen mode
+  const toggleReaderToolbarsOnSingleTap = useCallback(() => {
+    if (stage2HideTimerRef.current) {
+      window.clearTimeout(stage2HideTimerRef.current);
+      stage2HideTimerRef.current = null;
+    }
+    const nextVisible = !chromeVisibleRef.current;
+    chromeVisibleRef.current = nextVisible;
+    setChromeVisible(nextVisible);
+    if (!nextVisible) {
+      if (!systemBarsHiddenRef.current) {
+        systemBarsHiddenRef.current = true;
+        setSystemBarsHidden(true);
+        setSystemBarsVisible(false).catch(() => {});
+      }
+    } else {
+      if (systemBarsHiddenRef.current) {
+        systemBarsHiddenRef.current = false;
+        setSystemBarsHidden(false);
+        setSystemBarsVisible(true).catch(() => {});
+      }
+    }
+  }, []);
+
+  // Always restore Android system bars & clear timers on reader close/unmount
+  useEffect(() => {
+    return () => {
+      if (stage2HideTimerRef.current) {
+        window.clearTimeout(stage2HideTimerRef.current);
+        stage2HideTimerRef.current = null;
+      }
+      systemBarsHiddenRef.current = false;
+      setSystemBarsVisible(true).catch(() => {});
+    };
+  }, []);
+
+  // Smart Double-Tap Zoom: 100% -> 200%, any zoom != 100% -> 100%
+  const computeSmartDoubleTapZoom = useCallback((currentZoom) => {
+    const z = Number(currentZoom) || 1.0;
+    return Math.abs(z - 1.0) < 0.03 ? 2.0 : 1.0;
+  }, []);
+
   // rAF-throttled passive scroll tracking (ZERO synchronous setState on scroll; commits only on settle)
   const handleCanvasScroll = useCallback(() => {
     if (scrollSettleTimerRef.current) {
@@ -2828,15 +2896,9 @@ export default function FocusPdfReader({
       }
 
       if (!isEditModeRef.current && !isLaserModeRef.current) {
-        const delta = top - lastScrollTopRef.current;
-        if (top <= 24) {
-          if (!chromeVisibleRef.current) {
-            setChromeVisible(true);
-          }
-        } else if (delta > 18 && !chromeModalOpenRef.current) {
-          if (chromeVisibleRef.current) {
-            setChromeVisible(false);
-          }
+        const delta = Math.abs(top - lastScrollTopRef.current);
+        if (delta > 6 && top > 12 && !chromeModalOpenRef.current) {
+          triggerTwoStageScrollAutoHide();
           if (selectionStateRef.current) {
             setSelectionState(null);
           }
@@ -2844,7 +2906,7 @@ export default function FocusPdfReader({
       }
       lastScrollTopRef.current = top;
     });
-  }, [commitSettledScrollState, showBottomPagePill]);
+  }, [commitSettledScrollState, showBottomPagePill, triggerTwoStageScrollAutoHide]);
 
   // Passive Touch Pinch & Ctrl/Cmd+Wheel Zoom (native single-finger inertial scroll preserved 100%)
   useEffect(() => {
@@ -3355,7 +3417,7 @@ export default function FocusPdfReader({
           clickToggleTimerRef.current = null;
         }
         suppressNextClickRef.current = true;
-        const target = computeDoubleTapTargetZoom(zoomRef.current);
+        const target = computeSmartDoubleTapZoom(zoomRef.current);
         commitZoomAroundPoint(target, touch.clientX, touch.clientY);
         return;
       }
@@ -3382,7 +3444,7 @@ export default function FocusPdfReader({
     }
     setSelectionState(null);
     suppressNextClickRef.current = true;
-    const target = computeDoubleTapTargetZoom(zoomRef.current);
+    const target = computeSmartDoubleTapZoom(zoomRef.current);
     commitZoomAroundPoint(target, e.clientX, e.clientY);
   };
 
@@ -3459,7 +3521,7 @@ export default function FocusPdfReader({
 
     clickToggleTimerRef.current = window.setTimeout(() => {
       clickToggleTimerRef.current = null;
-      setChromeVisible((v) => !v);
+      toggleReaderToolbarsOnSingleTap();
       showBottomPagePill(currentPageRef.current, pageCountRef.current);
     }, 230);
   };
@@ -3836,16 +3898,19 @@ export default function FocusPdfReader({
         data-testid="reader-top-bar"
         className={`flex-none sticky top-0 z-[100] isolate transition-all duration-200 ${
           headerVisible
-            ? 'max-h-48 opacity-100 pointer-events-auto'
-            : 'max-h-0 opacity-0 overflow-hidden pointer-events-none'
+            ? 'max-h-48 translate-y-0 opacity-100 pointer-events-auto'
+            : 'max-h-0 -translate-y-full opacity-0 overflow-hidden pointer-events-none'
         }`}
       >
         <div
-          style={{ paddingTop: 'var(--ap-safe-top-pad)' }}
+          style={{
+            paddingTop: systemBarsHidden ? '0px' : 'var(--ap-safe-top-pad)',
+            transition: 'padding-top 180ms ease-out',
+          }}
           className={`box-border h-auto min-h-[52px] pb-2 px-2 sm:px-3.5 border-b flex items-center justify-between gap-2 ${
             isLightBackdrop
               ? 'bg-[#FFFFFF] border-slate-200 text-slate-900'
-              : 'bg-[#0B0B0D] border-white/10 text-white'
+              : 'bg-[#0A0A0A]/95 border-white/10 text-white'
           }`}
         >
           {/* Far Right (RTL leading): Simple Exit/Back button */}
@@ -4545,6 +4610,9 @@ export default function FocusPdfReader({
                 laserActive={laserActive}
                 laserColor={laserColor}
                 stylusOnly={palmRejectionEnabled}
+                chromeVisible={chromeVisible}
+                onScrollAutoHide={triggerTwoStageScrollAutoHide}
+                onSingleTapToggle={toggleReaderToolbarsOnSingleTap}
                 onToggleLaser={() => setLaserActive((v) => !v)}
                 onSelectLaserColor={setLaserColor}
                 onNotify={onNotify}
@@ -4562,6 +4630,8 @@ export default function FocusPdfReader({
                 stylusOnly={palmRejectionEnabled}
                 chromeVisible={chromeVisible}
                 onChromeVisibleChange={setChromeVisible}
+                onScrollAutoHide={triggerTwoStageScrollAutoHide}
+                onSingleTapToggle={toggleReaderToolbarsOnSingleTap}
                 onToggleLaser={() => setLaserActive((v) => !v)}
                 onSelectLaserColor={setLaserColor}
                 onPageCountResolved={(n) => {
@@ -4840,7 +4910,7 @@ export default function FocusPdfReader({
           {/* 4-Icon Reading Dock Pill: Page Grid | Display/Tone | Search | Bookmark */}
           <div
             data-testid="reader-dock-pill"
-            className="pointer-events-auto rounded-2xl bg-[#111114]/94 border border-white/14 backdrop-blur-xl shadow-[0_14px_40px_rgba(0,0,0,0.65)] px-1.5 py-1.5 grid grid-cols-4 gap-0.5 text-white w-full max-w-[388px]"
+            className="pointer-events-auto rounded-2xl bg-[#0A0A0A]/95 border border-white/14 shadow-[0_14px_40px_rgba(0,0,0,0.65)] px-1.5 py-1.5 grid grid-cols-4 gap-0.5 text-white w-full max-w-[388px]"
           >
             {/* 1. Page Grid (Pro Page Organizer Grid) */}
             <button

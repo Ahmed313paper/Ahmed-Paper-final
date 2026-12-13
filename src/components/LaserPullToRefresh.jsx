@@ -212,7 +212,7 @@ export function LaserPullToRefresh({ enabled = false, onRefresh, scrollContainer
       aria-live="polite"
       aria-hidden={!isVisible}
       style={{ height: `${containerHeight}px` }}
-      className={`relative shrink-0 z-20 w-full overflow-hidden bg-[#FAFAFA]/95 dark:bg-[#000000]/95 backdrop-blur-sm pointer-events-none select-none ${
+      className={`relative shrink-0 z-20 w-full overflow-hidden bg-[#FAFAFA] dark:bg-[#0A0A0A]/95 pointer-events-none select-none ${
         isActivelyPulling ? 'transition-none' : 'transition-[height] duration-200 ease-out'
       }`}
     >

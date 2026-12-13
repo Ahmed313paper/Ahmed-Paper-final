@@ -152,6 +152,8 @@ export function PptxDocumentViewer({
   stylusOnly = false,
   chromeVisible = true,
   onChromeVisibleChange,
+  onScrollAutoHide,
+  onSingleTapToggle,
   onToggleLaser,
   onSelectLaserColor,
   onPageCountResolved,
@@ -170,6 +172,10 @@ export function PptxDocumentViewer({
   chromeVisibleRef.current = chromeVisible;
   const onChromeVisibleChangeRef = useRef(onChromeVisibleChange);
   onChromeVisibleChangeRef.current = onChromeVisibleChange;
+  const onScrollAutoHideRef = useRef(onScrollAutoHide);
+  onScrollAutoHideRef.current = onScrollAutoHide;
+  const onSingleTapToggleRef = useRef(onSingleTapToggle);
+  onSingleTapToggleRef.current = onSingleTapToggle;
 
   // Stable refs decouple parent callbacks & initialSlide from ZIP parsing effect (prevents infinite reload loop)
   const initialSlideRef = useRef(initialSlide);
@@ -329,17 +335,17 @@ export function PptxDocumentViewer({
     };
 
     const onScroll = () => {
-      // Scroll-direction auto-hide top header (works identically in portrait & landscape)
+      // Unified 2-Stage Full-Screen Auto-Hide (System Bars first -> App Toolbars 500ms later)
       const st = container.scrollTop || 0;
-      const delta = st - lastScrollTopRef.current;
-      if (st <= 24) {
-        if (!chromeVisibleRef.current) setHeaderShown(true);
-      } else if (delta > 16 && st > 44) {
-        if (chromeVisibleRef.current) setHeaderShown(false);
-      } else if (delta < -12) {
-        if (!chromeVisibleRef.current) setHeaderShown(true);
-      }
+      const delta = Math.abs(st - lastScrollTopRef.current);
       lastScrollTopRef.current = st;
+      if (delta > 6 && st > 12) {
+        if (onScrollAutoHideRef.current) {
+          onScrollAutoHideRef.current();
+        } else if (chromeVisibleRef.current) {
+          setHeaderShown(false);
+        }
+      }
 
       if (rafId) return;
       rafId = window.requestAnimationFrame(computeVisible);
@@ -614,7 +620,13 @@ export function PptxDocumentViewer({
             scrollElementRef={scrollElRef}
             zoom={zoom}
             onZoomChange={setZoom}
-            onSingleTap={() => setHeaderShown((v) => !v)}
+            onSingleTap={() => {
+              if (onSingleTapToggleRef.current) {
+                onSingleTapToggleRef.current();
+              } else {
+                setHeaderShown((v) => !v);
+              }
+            }}
             centerContent={false}
             testId="pptx-pinch-viewport"
           >

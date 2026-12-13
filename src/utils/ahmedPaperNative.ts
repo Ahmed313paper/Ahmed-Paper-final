@@ -145,6 +145,7 @@ interface AhmedPaperNativePlugin {
   }): Promise<NativePdfThumbnailResult>;
   captureScannerPhoto(): Promise<CaptureScannerPhotoResult>;
   clearThumbnailCache(): Promise<{ cleared: boolean; deletedCount: number }>;
+  setSystemBarsVisible(options: { visible: boolean }): Promise<{ visible: boolean }>;
   exitApp(): Promise<{ exited: boolean }>;
   addListener(
     eventName: 'mirva:incomingDocument',
@@ -187,6 +188,39 @@ const EMPTY_SCAN: DeviceDocumentsScanResult = {
 const nativeThumbnailUrlCache = new Map<string, string | null>();
 const nativeThumbnailInflight = new Map<string, Promise<string | null>>();
 
+// Max concurrency = 2 for native PdfRenderer thumbnail rendering (keeps UI strictly 60fps)
+const MAX_THUMBNAIL_CONCURRENCY = 2;
+let activeThumbnailWorkers = 0;
+const thumbnailQueue: Array<() => void> = [];
+
+function runWithThumbnailLimit<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      activeThumbnailWorkers += 1;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          activeThumbnailWorkers = Math.max(0, activeThumbnailWorkers - 1);
+          const next = thumbnailQueue.shift();
+          if (next) next();
+        });
+    };
+    if (activeThumbnailWorkers < MAX_THUMBNAIL_CONCURRENCY) {
+      start();
+    } else {
+      thumbnailQueue.push(start);
+    }
+  });
+}
+
+// In-memory cache for scanDeviceDocuments() so tab switches never re-traverse Android storage
+let cachedDeviceScanResult: DeviceDocumentsScanResult | null = null;
+let inflightDeviceScan: Promise<DeviceDocumentsScanResult> | null = null;
+
+export function invalidateDeviceDocumentsCache(): void {
+  cachedDeviceScanResult = null;
+}
+
 /**
  * Converts a local native file path into a zero-copy Capacitor WebView stream URL.
  */
@@ -218,8 +252,9 @@ export async function getNativePdfThumbnail(
   const plugin = getNativePlugin();
   if (!plugin) return null;
 
-  const task = Promise.resolve()
-    .then(() => plugin.renderPdfThumbnail({ path: filePath, width }))
+  const task = runWithThumbnailLimit(() =>
+    plugin.renderPdfThumbnail({ path: filePath, width })
+  )
     .then((res) => {
       const url = res?.thumbnailUrl || (res?.path ? toNativeStreamUrl(res.path) : null);
       nativeThumbnailUrlCache.set(key, url || null);
@@ -376,33 +411,60 @@ export async function requestStoragePermission(): Promise<StoragePermissionResul
 
 /**
  * Scans device storage for PDF, DOCX, DOC, PPTX, and PPT documents grouped by folder.
+ * Uses in-memory caching so switching tabs never triggers redundant filesystem traversals;
+ * pass `{ force: true }` for explicit Pull-to-Refresh or after saving a new Studio output.
  */
-export async function scanDeviceDocuments(): Promise<DeviceDocumentsScanResult> {
+export async function scanDeviceDocuments(
+  options: { force?: boolean } = {}
+): Promise<DeviceDocumentsScanResult> {
   if (!isNativeAndroid()) {
     return { ...EMPTY_SCAN, counts: { ...EMPTY_COUNTS }, folders: [], files: [] };
   }
-  try {
-    const plugin = getNativePlugin();
-    if (!plugin) {
-      return { ...EMPTY_SCAN, counts: { ...EMPTY_COUNTS }, folders: [], files: [] };
-    }
-    const res = await plugin.scanDeviceDocuments();
-    return {
-      totalFiles: Number(res?.totalFiles) || 0,
-      counts: {
-        pdf: Number(res?.counts?.pdf) || 0,
-        docx: Number(res?.counts?.docx) || 0,
-        doc: Number(res?.counts?.doc) || 0,
-        pptx: Number(res?.counts?.pptx) || 0,
-        ppt: Number(res?.counts?.ppt) || 0,
-      },
-      folders: Array.isArray(res?.folders) ? res.folders : [],
-      files: Array.isArray(res?.files) ? res.files : [],
-      hasAllFilesAccess: Boolean(res?.hasAllFilesAccess),
-    };
-  } catch {
-    return { ...EMPTY_SCAN, counts: { ...EMPTY_COUNTS }, folders: [], files: [] };
+  const force = Boolean(options?.force);
+  if (!force && cachedDeviceScanResult) {
+    return cachedDeviceScanResult;
   }
+  if (inflightDeviceScan) {
+    return inflightDeviceScan;
+  }
+
+  inflightDeviceScan = (async () => {
+    try {
+      const plugin = getNativePlugin();
+      if (!plugin) {
+        return { ...EMPTY_SCAN, counts: { ...EMPTY_COUNTS }, folders: [], files: [] };
+      }
+      const res = await plugin.scanDeviceDocuments();
+      const normalized: DeviceDocumentsScanResult = {
+        totalFiles: Number(res?.totalFiles) || 0,
+        counts: {
+          pdf: Number(res?.counts?.pdf) || 0,
+          docx: Number(res?.counts?.docx) || 0,
+          doc: Number(res?.counts?.doc) || 0,
+          pptx: Number(res?.counts?.pptx) || 0,
+          ppt: Number(res?.counts?.ppt) || 0,
+        },
+        folders: Array.isArray(res?.folders) ? res.folders : [],
+        files: Array.isArray(res?.files) ? res.files : [],
+        hasAllFilesAccess: Boolean(res?.hasAllFilesAccess),
+      };
+      cachedDeviceScanResult = normalized;
+      return normalized;
+    } catch {
+      return (
+        cachedDeviceScanResult || {
+          ...EMPTY_SCAN,
+          counts: { ...EMPTY_COUNTS },
+          folders: [],
+          files: [],
+        }
+      );
+    } finally {
+      inflightDeviceScan = null;
+    }
+  })();
+
+  return inflightDeviceScan;
 }
 
 /**
@@ -465,11 +527,14 @@ export async function saveOutputDocument(
     if (!plugin) return null;
     const base64OrTempPath =
       typeof payload === 'string' ? payload : uint8ArrayToBase64(payload);
-    return await plugin.saveOutputDocument({
+    const saved = await plugin.saveOutputDocument({
       base64OrTempPath,
       fileName,
       subFolder,
     });
+    // Invalidate cached device scan so newly saved Studio outputs appear immediately on next scan
+    cachedDeviceScanResult = null;
+    return saved;
   } catch {
     return null;
   }
@@ -547,6 +612,22 @@ export async function vibrateSinglePulse(): Promise<VibratePulseResult> {
     }
   }
   return { vibrated: false };
+}
+
+/**
+ * Shows or hides native Android Status Bar (clock/battery) and bottom Navigation/Gesture Bar.
+ * Safely no-ops on Web / PWABuilder.
+ */
+export async function setSystemBarsVisible(visible: boolean): Promise<boolean> {
+  if (!isNativeAndroid()) return visible;
+  try {
+    const plugin = getNativePlugin();
+    if (!plugin) return visible;
+    const res = await plugin.setSystemBarsVisible({ visible: Boolean(visible) });
+    return Boolean(res?.visible ?? visible);
+  } catch {
+    return visible;
+  }
 }
 
 /**

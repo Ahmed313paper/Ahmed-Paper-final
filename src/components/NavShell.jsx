@@ -133,7 +133,7 @@ export function NavShell({
           aria-label={isRtl ? 'شريط التنقل السفلي' : 'Bottom Navigation'}
           data-testid="mobile-bottom-nav"
           style={{ paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 10px)' }}
-          className="ap-mobile-bottom-nav lg:hidden fixed bottom-0 inset-x-0 z-40 box-border h-auto bg-[#FAFAFA]/95 dark:bg-[#000000]/95 backdrop-blur-md border-t border-[#E5E7EB] dark:border-[#222226] px-3 sm:px-6 pt-1"
+          className="ap-mobile-bottom-nav lg:hidden fixed bottom-0 inset-x-0 z-40 box-border h-auto bg-[#FAFAFA]/98 dark:bg-[#0A0A0A]/96 border-t border-[#E5E7EB] dark:border-[#222226] px-3 sm:px-6 pt-1"
         >
           <div className="ap-mobile-nav-inner min-h-[56px] max-w-md sm:max-w-lg mx-auto grid grid-cols-5 items-center">
             {NAV_ITEMS.map((item) => {

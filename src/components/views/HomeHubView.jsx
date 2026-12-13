@@ -40,10 +40,31 @@ import { playMivraChime } from '../../utils/soundService.js';
 import { getNativePdfThumbnail, vibrateSinglePulse } from '../../utils/ahmedPaperNative.ts';
 import { resetAncestorUiScrollTop, shouldOpenMenuUpward } from '../../utils/homeScrollUtils.js';
 
+function extractExactExtension(file) {
+  const rawExt = String(file?.extension || '').replace(/^\./, '').trim().toLowerCase();
+  if (rawExt) return rawExt;
+  const name = String(file?.name || '').trim().toLowerCase();
+  const m = name.match(/\.([a-z0-9]+)$/);
+  if (m) return m[1];
+  const dt = String(file?.docType || '').trim().toLowerCase();
+  return dt;
+}
+
+function matchesStrictFormatFilter(file, formatFilter) {
+  if (!formatFilter || formatFilter === 'all') return true;
+  const ext = extractExactExtension(file);
+  if (formatFilter === 'pdf') return ext === 'pdf';
+  if (formatFilter === 'docx') return ext === 'docx' || ext === 'doc';
+  if (formatFilter === 'pptx') return ext === 'pptx' || ext === 'ppt';
+  return true;
+}
+
 function normalizeDocFormat(file) {
-  const raw = String(
-    file?.docType || file?.extension || inferDocTypeFromName(file?.name, 'pdf')
-  ).toLowerCase();
+  const ext = extractExactExtension(file);
+  if (ext === 'doc' || ext === 'docx') return 'docx';
+  if (ext === 'ppt' || ext === 'pptx') return 'pptx';
+  if (ext === 'pdf') return 'pdf';
+  const raw = String(file?.docType || inferDocTypeFromName(file?.name, 'pdf')).toLowerCase();
   if (raw === 'doc' || raw === 'docx') return 'docx';
   if (raw === 'ppt' || raw === 'pptx') return 'pptx';
   return 'pdf';
@@ -155,6 +176,8 @@ const FileRowCard = React.memo(function FileRowCard({
   const { lang, t } = useI18n();
   const [popping, setPopping] = useState(false);
   const [nativeThumbUrl, setNativeThumbUrl] = useState(null);
+  const [isVisibleForThumb, setIsVisibleForThumb] = useState(false);
+  const cardRef = useRef(null);
   const longPressTimerRef = useRef(null);
   const longPressOriginRef = useRef(null);
   const longPressFiredRef = useRef(false);
@@ -162,8 +185,29 @@ const FileRowCard = React.memo(function FileRowCard({
   const starred = Boolean(isFavorite || file.favorite);
   const { docType, badgeCls } = getDocTypeBadge(file);
 
+  // Lazy IntersectionObserver trigger so native PdfRenderer only runs for visible rows
   useEffect(() => {
-    if (file.thumbnailDataUrl || docType !== 'pdf') return undefined;
+    if (file.thumbnailDataUrl || docType !== 'pdf' || isVisibleForThumb) return undefined;
+    const node = cardRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setIsVisibleForThumb(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsVisibleForThumb(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '180px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [file.thumbnailDataUrl, docType, isVisibleForThumb]);
+
+  useEffect(() => {
+    if (!isVisibleForThumb || file.thumbnailDataUrl || docType !== 'pdf') return undefined;
     const candidatePath =
       file.nativePath ||
       (typeof file.path === 'string' && file.path.startsWith('/storage/') ? file.path : null);
@@ -175,7 +219,7 @@ const FileRowCard = React.memo(function FileRowCard({
     return () => {
       cancelled = true;
     };
-  }, [file.thumbnailDataUrl, file.nativePath, file.path, docType]);
+  }, [isVisibleForThumb, file.thumbnailDataUrl, file.nativePath, file.path, docType]);
 
   const resolvedThumbnailSrc = file.thumbnailDataUrl || nativeThumbUrl || '';
 
@@ -243,6 +287,7 @@ const FileRowCard = React.memo(function FileRowCard({
 
   return (
     <div
+      ref={cardRef}
       data-testid={`vault-file-row-${file.id}`}
       onPointerDown={handleCardPointerDown}
       onPointerMove={handleCardPointerMove}
@@ -1132,7 +1177,7 @@ export function HomeHubView({
     if (activeCustomFolder) {
       return combinedFiles
         .filter((f) => f.folderId === activeCustomFolder.id)
-        .filter((f) => formatFilter === 'all' || normalizeDocFormat(f) === formatFilter)
+        .filter((f) => matchesStrictFormatFilter(f, formatFilter))
         .filter((f) => !normQuery || normalizeSearchString(f.name).includes(normQuery))
         .sort((a, b) => (b.lastOpened || b.createdAt || 0) - (a.lastOpened || a.createdAt || 0));
     }
@@ -1156,11 +1201,106 @@ export function HomeHubView({
           sourceType: 'device',
           favorite: Boolean(deviceFavorites?.[nf.path]),
         }))
-        .filter((f) => formatFilter === 'all' || normalizeDocFormat(f) === formatFilter)
+        .filter((f) => matchesStrictFormatFilter(f, formatFilter))
         .filter((f) => !normQuery || normalizeSearchString(f.name).includes(normQuery));
     }
     return [];
   }, [activeCustomFolder, activeDeviceFolder, combinedFiles, deviceFavorites, formatFilter, normQuery]);
+
+  // Strict format-filtered flat file list in My Library whenever PDF, DOCX, or PPTX pill is active
+  const formatFilteredLibraryFiles = useMemo(() => {
+    if (formatFilter === 'all') return [];
+    const seen = new Set();
+    const list = [];
+
+    const pushIfMatches = (item, originLabel) => {
+      if (!item || !item.name) return;
+      if (!matchesStrictFormatFilter(item, formatFilter)) return;
+      if (normQuery && !normalizeSearchString(item.name).includes(normQuery)) return;
+      const key = item.nativePath
+        ? `path:${String(item.nativePath).toLowerCase()}`
+        : item.id
+          ? `id:${item.id}`
+          : `name:${String(item.name).toLowerCase()}:${Number(item.size) || 0}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push({ ...item, _displayOrigin: originLabel });
+    };
+
+    // 1. All discovered device folders
+    (deviceFolders || []).forEach((df) => {
+      const originLabel = formatFriendlyDeviceFolderName(df, lang);
+      (df.files || []).forEach((nf) => {
+        pushIfMatches(
+          {
+            id: `device-${nf.path}`,
+            name: nf.name,
+            path: nf.path,
+            nativePath: nf.path,
+            webUrl: nf.webUrl,
+            nativeWebUrl: nf.webUrl,
+            extension: nf.extension,
+            docType: normalizeDocFormat(nf),
+            mimeType: nf.mimeType,
+            size: nf.size,
+            lastModified: nf.lastModified,
+            folderName: nf.folderName,
+            folderPath: nf.folderPath,
+            relativeFolder: nf.relativeFolder,
+            sourceType: 'device',
+            favorite: Boolean(deviceFavorites?.[nf.path]),
+          },
+          originLabel
+        );
+      });
+    });
+
+    // 2. MIRVA Downloads
+    (mirvaDownloads || []).forEach((nf) => {
+      pushIfMatches(
+        {
+          id: `mirva-dl-${nf.path}`,
+          name: nf.name,
+          path: nf.path,
+          nativePath: nf.path,
+          webUrl: nf.webUrl,
+          nativeWebUrl: nf.webUrl,
+          extension: nf.extension,
+          docType: normalizeDocFormat(nf),
+          mimeType: nf.mimeType,
+          size: nf.size,
+          lastModified: nf.lastModified,
+          sourceType: 'mirva-download',
+          favorite: Boolean(deviceFavorites?.[nf.path]),
+        },
+        lang === 'en' ? 'Downloads • MIRVA' : 'التحميلات • ميرفا'
+      );
+    });
+
+    // 3. Vault / Custom Folder files
+    (combinedFiles || []).forEach((vf) => {
+      const originLabel =
+        (vf.folderId && folderNameById.get(vf.folderId)) ||
+        (vf.folderName ? formatFriendlyDeviceFolderName({ folderName: vf.folderName }, lang) : null) ||
+        (lang === 'en' ? 'My Library' : 'مكتبتي');
+      pushIfMatches(vf, originLabel);
+    });
+
+    return list.sort(
+      (a, b) =>
+        (Number(b.lastModified) || Number(b.lastOpened) || Number(b.createdAt) || 0) -
+        (Number(a.lastModified) || Number(a.lastOpened) || Number(a.createdAt) || 0)
+    );
+  }, [
+    formatFilter,
+    deviceFolders,
+    mirvaDownloads,
+    combinedFiles,
+    deviceFavorites,
+    folderNameById,
+    normQuery,
+    lang,
+  ]);
 
   // Tab 4 (Favorites): Unified across Vault/Recent, Downloads, and Device Folders
   const unifiedFavorites = useMemo(() => {
@@ -1873,8 +2013,49 @@ export function HomeHubView({
                 </div>
               )}
             </div>
+          ) : formatFilter !== 'all' ? (
+            /* Specific Format Pill Active (PDF / DOCX / PPTX): Strict flat file list with folder origin */
+            <div className="space-y-2.5">
+              <h3
+                data-scrollbar-top-anchor="true"
+                data-testid="library-format-files-header"
+                className="text-xs font-extrabold text-[#52525B] dark:text-[#A1A1AA] uppercase tracking-wide px-0.5"
+              >
+                {lang === 'en'
+                  ? `${formatFilter.toUpperCase()} Files (${formatFilteredLibraryFiles.length})`
+                  : `ملفات ${formatFilter.toUpperCase()} (${formatFilteredLibraryFiles.length})`}
+              </h3>
+              {formatFilteredLibraryFiles.length === 0 ? (
+                <div
+                  data-testid="home-files-empty"
+                  className="ui-chrome rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] px-6 py-10 text-center flex flex-col items-center"
+                >
+                  <FileText className="w-8 h-8 text-[#DC2626] mb-3" />
+                  <p className="text-sm font-bold text-[#09090B] dark:text-white">
+                    {t('homeLibraryNoFormatFiles')}
+                  </p>
+                </div>
+              ) : (
+                <div
+                  data-testid="library-format-files-list"
+                  className="grid grid-cols-1 lg:grid-cols-2 gap-3"
+                >
+                  {formatFilteredLibraryFiles.map((file) => (
+                    <FileRowCard
+                      key={file.id}
+                      file={file}
+                      folderName={file._displayOrigin || null}
+                      isFavorite={isFileFavorited(file)}
+                      onOpenInReader={handleOpenAnyFile}
+                      onToggleFavorite={handleToggleAnyFavorite}
+                      onOpenOptionsSheet={setOptionsSheetFile}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
           ) : (
-            /* Folders Overview: Custom Folders pinned at top + Real Discovered Device Folders */
+            /* Folders Overview (الكل / All): Custom Folders pinned at top + Real Discovered Device Folders */
             <div className="space-y-5">
               {/* Pinned Custom Folders Section (Compact Horizontal Rows) */}
               {filteredCustomFolders.length > 0 && (

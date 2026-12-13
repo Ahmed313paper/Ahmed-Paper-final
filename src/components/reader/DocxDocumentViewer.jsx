@@ -181,6 +181,9 @@ export function DocxDocumentViewer({
   laserActive = false,
   laserColor = '#E11D48',
   stylusOnly = false,
+  chromeVisible = true,
+  onScrollAutoHide,
+  onSingleTapToggle,
   onToggleLaser,
   onSelectLaserColor,
   onNotify,
@@ -193,6 +196,9 @@ export function DocxDocumentViewer({
   const a4RootRef = useRef(null);
   const viewportRef = useRef(null);
   const scrollElRef = useRef(null);
+  const onScrollAutoHideRef = useRef(onScrollAutoHide);
+  onScrollAutoHideRef.current = onScrollAutoHide;
+  const lastScrollTopRef = useRef(0);
 
   const [status, setStatus] = useState('loading'); // 'loading' | 'ready' | 'fallback' | 'error'
   const [fallbackHtml, setFallbackHtml] = useState('');
@@ -420,6 +426,22 @@ export function DocxDocumentViewer({
     }
   };
 
+  // Trigger unified 2-stage full-screen auto-hide when user begins scrolling DOCX
+  useEffect(() => {
+    const el = scrollElRef.current;
+    if (!el || (status !== 'ready' && status !== 'fallback')) return undefined;
+    const onScroll = () => {
+      const st = el.scrollTop || 0;
+      const delta = Math.abs(st - lastScrollTopRef.current);
+      lastScrollTopRef.current = st;
+      if (delta > 6 && st > 12) {
+        onScrollAutoHideRef.current?.();
+      }
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [status]);
+
   return (
     <div
       data-testid="docx-document-viewer"
@@ -443,8 +465,15 @@ export function DocxDocumentViewer({
         }
       `}</style>
 
-      {/* Compact DOCX Floating Action Bar */}
-      <div className="shrink-0 relative z-20 isolate pointer-events-auto flex items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 border-b border-black/10 dark:border-white/10 bg-[#FFFFFF] dark:bg-[#111114]">
+      {/* Compact DOCX Floating Action Bar (auto-hides smoothly in Stage 2 full-screen) */}
+      <div
+        data-reader-floating-ui="true"
+        className={`shrink-0 relative z-20 isolate flex items-center justify-between gap-2 px-2.5 sm:px-3 bg-[#FFFFFF] dark:bg-[#111114] transition-all duration-200 ${
+          chromeVisible
+            ? 'max-h-14 py-1.5 border-b border-black/10 dark:border-white/10 translate-y-0 opacity-100 pointer-events-auto'
+            : 'max-h-0 py-0 border-b-0 -translate-y-full opacity-0 overflow-hidden pointer-events-none'
+        }`}
+      >
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-extrabold tracking-wide whitespace-nowrap">
             DOCX
@@ -606,6 +635,7 @@ export function DocxDocumentViewer({
           scrollElementRef={scrollElRef}
           zoom={zoom}
           onZoomChange={setZoom}
+          onSingleTap={() => onSingleTapToggle?.()}
           testId="docx-pinch-viewport"
         >
           {({ availableWidth, zoom: currentZoom }) => {

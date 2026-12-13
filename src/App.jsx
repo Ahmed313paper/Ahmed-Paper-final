@@ -52,6 +52,7 @@ import {
   requestStoragePermission,
   saveOutputDocument,
   scanDeviceDocuments,
+  setSystemBarsVisible,
   shareNativeFile,
   toNativeStreamUrl,
 } from './utils/ahmedPaperNative.ts';
@@ -280,12 +281,26 @@ export default function App() {
   // Shared Global Header Search Query & Files-Only Search Modal + Library Header Context
   const [searchQuery, setSearchQuery] = useState('');
   const [fileSearchOpen, setFileSearchOpen] = useState(false);
+  const [settingsSubPageOpen, setSettingsSubPageOpen] = useState(false);
   const [libraryHeaderCtx, setLibraryHeaderCtx] = useState({
     isLibraryTab: false,
     isInsideFolder: false,
   });
 
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'actions' | 'account'
+
+  useEffect(() => {
+    if (activeTab !== 'account') {
+      setSettingsSubPageOpen(false);
+    }
+  }, [activeTab]);
+
+  // Always restore Android system bars whenever outside any document reader
+  useEffect(() => {
+    if (!activeReaderTabId) {
+      setSystemBarsVisible(true).catch(() => {});
+    }
+  }, [activeReaderTabId]);
   const [activeToolId, setActiveToolId] = useState(null); // null or any V2_TOOLS id
   const [compareModeState, setCompareModeState] = useState({ open: false, initialDocA: null });
   const [quickActionOpen, setQuickActionOpen] = useState(false);
@@ -390,57 +405,63 @@ export default function App() {
     }
   }, []);
 
-  const refreshNativeDeviceLibrary = useCallback(async ({ downloadsOnly = false } = {}) => {
-    if (!nativeAndroid) return;
-    try {
-      const downloadsRes = await listMirvaDownloads();
-      setMirvaDownloads(Array.isArray(downloadsRes?.files) ? downloadsRes.files : []);
+  const refreshNativeDeviceLibrary = useCallback(
+    async ({ downloadsOnly = false, force = false } = {}) => {
+      if (!nativeAndroid) return;
+      try {
+        const downloadsRes = await listMirvaDownloads();
+        setMirvaDownloads(Array.isArray(downloadsRes?.files) ? downloadsRes.files : []);
 
-      if (downloadsOnly) return;
+        if (downloadsOnly) return;
 
-      const perm = await checkStoragePermission();
-      const granted = Boolean(perm?.granted);
-      setStoragePermissionGranted(granted);
+        const perm = await checkStoragePermission();
+        const granted = Boolean(perm?.granted);
+        setStoragePermissionGranted(granted);
 
-      if (!granted) {
-        setDeviceFolders([]);
-        return;
+        if (!granted) {
+          setDeviceFolders([]);
+          return;
+        }
+
+        setIsScanningDevice(true);
+        const scanRes = await scanDeviceDocuments({ force });
+        setDeviceFolders(Array.isArray(scanRes?.folders) ? scanRes.folders : []);
+      } catch {
+        // Keep previous list on transient IO error
+      } finally {
+        if (!downloadsOnly) setIsScanningDevice(false);
       }
-
-      setIsScanningDevice(true);
-      const scanRes = await scanDeviceDocuments();
-      setDeviceFolders(Array.isArray(scanRes?.folders) ? scanRes.folders : []);
-    } catch {
-      // Keep previous list on transient IO error
-    } finally {
-      if (!downloadsOnly) setIsScanningDevice(false);
-    }
-  }, [nativeAndroid]);
+    },
+    [nativeAndroid]
+  );
 
   const handleRequestStoragePermission = useCallback(async () => {
     if (!nativeAndroid) return;
     const res = await requestStoragePermission();
     if (res?.granted) {
       setStoragePermissionGranted(true);
-      await refreshNativeDeviceLibrary();
+      await refreshNativeDeviceLibrary({ force: true });
     }
   }, [nativeAndroid, refreshNativeDeviceLibrary]);
 
   useEffect(() => {
     refreshVaultList();
     refreshCustomFonts();
-    refreshNativeDeviceLibrary();
+    refreshNativeDeviceLibrary({ force: false });
     // V3.0 Part 3A Tier 3: Proactively request persistent browser storage to guard the Vault
     requestPersistentVaultStorage().catch(() => {});
   }, [refreshVaultList, refreshCustomFonts, refreshNativeDeviceLibrary]);
 
-  // Automatically re-check storage permission and re-scan folders when returning from Android Settings
+  // Automatically re-check storage permission on resume without redundant full rescans if cached
   useEffect(() => {
     if (!nativeAndroid) return undefined;
     return onNativeResume(() => {
-      refreshNativeDeviceLibrary();
+      if (!activeReaderTabId) {
+        setSystemBarsVisible(true).catch(() => {});
+      }
+      refreshNativeDeviceLibrary({ force: false });
     });
-  }, [nativeAndroid, refreshNativeDeviceLibrary]);
+  }, [nativeAndroid, activeReaderTabId, refreshNativeDeviceLibrary]);
 
   // V3.0 Part 3A: Keep MIVRA sound & haptics preferences synced and unlock Web Audio on first gesture
   useEffect(() => {
@@ -697,7 +718,7 @@ export default function App() {
       try {
         await Promise.all([
           refreshVaultList(),
-          refreshNativeDeviceLibrary().catch(() => {}),
+          refreshNativeDeviceLibrary({ force: true }).catch(() => {}),
         ]);
         const result = await checkCombinedUpdates();
         if (result.remoteVersion) {
@@ -2851,10 +2872,14 @@ export default function App() {
     };
   }, []);
 
-  // Laser Pull-to-Refresh strictly enabled ONLY on Home & Account when no reader, tool, or modal is active
+  const hideChromeForSettingsSubPage =
+    activeTab === 'account' && !activeToolId && settingsSubPageOpen;
+
+  // Laser Pull-to-Refresh strictly enabled ONLY on Home & Settings root (disabled inside sub-pages)
   const ptrEnabled =
     !activeReaderTabId &&
     !activeToolId &&
+    !hideChromeForSettingsSubPage &&
     (activeTab === 'home' || activeTab === 'account') &&
     !quickActionOpen &&
     !downloadCenterOpen &&
@@ -2872,20 +2897,22 @@ export default function App() {
           {/* 1.5s Vector Script-Drawing Launch Splash (z-[200]) */}
           <LaunchSplash />
 
-          {/* V2.6/V3.0 5-Slot Navigation Shell (Home / Actions / + FAB / Scanner / Settings) */}
-          <NavShell
-            activeTab={activeTab}
-            activeToolId={activeToolId}
-            hideMobileBar={Boolean(activeToolId || activeReaderTabId || compareModeState.open)}
-            hasUpdateAvailable={Boolean(remoteUpdate || nativeUpdateInfo?.hasUpdate)}
-            onSelectTab={handleSelectTab}
-            onOpenQuickAction={() => setQuickActionOpen(true)}
-            onOpenScanner={() => handleOpenTool('smart-scanner')}
-          />
+          {/* V2.6/V3.0 5-Slot Navigation Shell — completely hidden in Settings sub-pages */}
+          {!hideChromeForSettingsSubPage && (
+            <NavShell
+              activeTab={activeTab}
+              activeToolId={activeToolId}
+              hideMobileBar={Boolean(activeToolId || activeReaderTabId || compareModeState.open)}
+              hasUpdateAvailable={Boolean(remoteUpdate || nativeUpdateInfo?.hasUpdate)}
+              onSelectTab={handleSelectTab}
+              onOpenQuickAction={() => setQuickActionOpen(true)}
+              onOpenScanner={() => handleOpenTool('smart-scanner')}
+            />
+          )}
 
           {/* Main Layout Shell offset for Desktop vertical rail */}
-          <div className={`${isRtl ? 'lg:pr-20' : 'lg:pl-20'} flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden`}>
-            {!activeReaderTabId && !compareModeState.open && (
+          <div className={`${!hideChromeForSettingsSubPage ? (isRtl ? 'lg:pr-20' : 'lg:pl-20') : ''} flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden`}>
+            {!activeReaderTabId && !compareModeState.open && !hideChromeForSettingsSubPage && (
               <TopHeader
                 activeToolId={activeToolId}
                 showNewFolderButton={
@@ -3137,7 +3164,8 @@ export default function App() {
                           handleSoftSync({ showFeedbackToast: false });
                         }}
                         onRequestStoragePermission={handleRequestStoragePermission}
-                        onRescanDeviceDocuments={() => refreshNativeDeviceLibrary()}
+                        onRescanDeviceDocuments={() => refreshNativeDeviceLibrary({ force: true })}
+                        onSubPageOpenChange={setSettingsSubPageOpen}
                         onUpdateSettings={handleUpdateSettings}
                         onDeleteFile={handleDeleteFile}
                         onClearTempCache={handleClearTempCache}

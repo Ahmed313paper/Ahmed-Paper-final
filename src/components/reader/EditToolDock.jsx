@@ -1293,10 +1293,11 @@ export default function EditToolDock({
           )}
         </div>
 
-        {/* CONTEXTUAL PROPERTY PILL (Strictly Max 3–4 Quick Controls + `⋯` More Button) */}
+        {/* CONTEXTUAL PROPERTY PILL (Hidden in Select mode — no floating post-copy banner) */}
+        {pillMode !== 'select' && (
         <div
           data-testid="edit-property-pill"
-          className="pointer-events-auto max-w-[calc(100vw-20px)] rounded-full bg-[#141417]/95 border border-white/14 backdrop-blur-xl shadow-2xl px-2.5 py-1.5 text-white flex items-center justify-center gap-2 animate-tab-fade"
+          className="pointer-events-auto max-w-[calc(100vw-20px)] rounded-full bg-[#0A0A0A]/95 border border-white/14 shadow-2xl px-2.5 py-1.5 text-white flex items-center justify-center gap-2 animate-tab-fade"
         >
           {/* 1) RICH TEXT: Font selector | Size (- 18 +) | Active Color dot | `⋯` */}
           {pillMode === 'text' && (
@@ -1830,31 +1831,34 @@ export default function EditToolDock({
             </div>
           )}
 
-          {/* 8) SELECT MODE */}
-          {pillMode === 'select' && (
-            <div className="flex items-center gap-2 px-1">
-              <span className="text-[11px] font-bold text-white/75 whitespace-nowrap">
-                {hasSelection ? t('editRotateHandleHint') : t('editSelectHint')}
-              </span>
-              {hasClipboardItem && (
-                <button
-                  type="button"
-                  onClick={() => onPasteClipboard?.()}
-                  className="h-7 px-2.5 rounded-full bg-[#E52521] text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
-                >
-                  <ClipboardPaste className="w-3.5 h-3.5" />
-                  <span>{t('editPasteObject')}</span>
-                </button>
-              )}
-            </div>
-          )}
         </div>
+        )}
 
-        {/* MINIMALIST BOTTOM EDIT TOOL STRIP (Icons ONLY for inactive; Crimson Icon + Label pill ONLY for active) */}
+        {/* ENLARGED HORIZONTAL SWIPEABLE BOTTOM EDIT TOOL STRIP (46px targets, 22px icons, hidden scrollbar) */}
         <div
           data-testid="edit-tool-strip"
-          className="pointer-events-auto max-w-[calc(100vw-16px)] overflow-x-auto no-scrollbar rounded-full bg-[#111114]/94 border border-white/14 backdrop-blur-xl shadow-[0_14px_40px_rgba(0,0,0,0.7)] px-1.5 sm:px-2 py-1.5 flex items-center gap-0.5 sm:gap-1 text-white"
+          className="pointer-events-auto max-w-[calc(100vw-16px)] flex flex-nowrap items-center gap-2.5 px-3 py-1.5 overflow-x-auto touch-pan-x [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] rounded-full bg-[#0A0A0A]/95 border border-white/14 shadow-[0_14px_40px_rgba(0,0,0,0.7)] text-white"
         >
+          {/* Direct Paste Button inside Annotation Toolbar whenever clipboard holds an item */}
+          {hasClipboardItem && (
+            <button
+              type="button"
+              data-testid="edit-toolbar-paste-btn"
+              onClick={() => {
+                triggerHaptic(10);
+                onPasteClipboard?.();
+              }}
+              aria-label={lang === 'en' ? 'Paste' : 'لصق'}
+              title={lang === 'en' ? 'Paste' : 'لصق'}
+              className="min-w-[46px] h-[46px] px-3.5 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white inline-flex items-center justify-center gap-1.5 shrink-0 shadow-md shadow-[#DC2626]/35 active:scale-95 transition-all"
+            >
+              <ClipboardPaste className="w-[22px] h-[22px] shrink-0" strokeWidth={2.2} />
+              <span className="text-xs font-extrabold leading-none whitespace-nowrap">
+                {lang === 'en' ? 'Paste' : 'لصق'}
+              </span>
+            </button>
+          )}
+
           {TOOLS.map(({ id, label, Icon, longPressPopover }) => {
             const active = activeTool === id || (id === 'pen' && activeTool === 'eraser');
             const targetKey = `tool-${id}`;
@@ -1874,14 +1878,14 @@ export default function EditToolDock({
                 aria-label={label}
                 title={label}
                 {...handlers}
-                className={`relative h-9 sm:h-10 rounded-full inline-flex items-center justify-center transition-all duration-200 shrink-0 active:scale-95 ${
+                className={`relative min-w-[46px] h-[46px] rounded-full inline-flex items-center justify-center transition-all duration-200 shrink-0 active:scale-95 ${
                   active
-                    ? 'bg-[#E52521] text-white px-2.5 sm:px-3.5 gap-1.5 shadow-md shadow-[#E52521]/35'
-                    : 'w-9 sm:w-10 text-white/70 hover:text-white hover:bg-white/10'
+                    ? 'bg-[#DC2626] text-white px-3.5 gap-2 shadow-md shadow-[#DC2626]/35'
+                    : 'w-[46px] text-white/75 hover:text-white hover:bg-white/10'
                 }`}
               >
                 <LongPressRing active={longPressTarget === targetKey} />
-                <Icon className="w-4 h-4 shrink-0" strokeWidth={active ? 2.4 : 2} />
+                <Icon className="w-[22px] h-[22px] shrink-0" strokeWidth={active ? 2.35 : 2} />
                 {active && (
                   <span
                     data-testid={`edit-tool-active-label-${id}`}
@@ -1895,7 +1899,7 @@ export default function EditToolDock({
           })}
 
           {/* Subtle Divider + Undo/Redo + Magnet Snap Toggle + Page Layers Quick Button */}
-          <div className="w-px h-5 bg-white/15 mx-0.5 shrink-0" />
+          <div className="w-px h-6 bg-white/15 shrink-0" />
 
           <button
             type="button"
@@ -1910,9 +1914,9 @@ export default function EditToolDock({
               triggerHaptic(8);
               onUndo?.();
             }}
-            className="w-9 h-9 sm:w-10 sm:h-10 rounded-full inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-all shrink-0 active:scale-95"
+            className="min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-all shrink-0 active:scale-95"
           >
-            <Undo2 className="w-4 h-4 shrink-0" />
+            <Undo2 className="w-[22px] h-[22px] shrink-0" />
           </button>
 
           {canRedo && (
@@ -1927,9 +1931,9 @@ export default function EditToolDock({
                 triggerHaptic(8);
                 onRedo?.();
               }}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full inline-flex items-center justify-center text-[#FB7185] hover:text-white hover:bg-white/10 transition-all shrink-0 active:scale-95"
+              className="min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-[#FB7185] hover:text-white hover:bg-white/10 transition-all shrink-0 active:scale-95"
             >
-              <Redo2 className="w-4 h-4 shrink-0" />
+              <Redo2 className="w-[22px] h-[22px] shrink-0" />
             </button>
           )}
 
@@ -1945,13 +1949,13 @@ export default function EditToolDock({
               triggerHaptic(8);
               onToggleSnap?.();
             }}
-            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full inline-flex items-center justify-center transition-all shrink-0 active:scale-95 ${
+            className={`min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center transition-all shrink-0 active:scale-95 ${
               snapEnabled
                 ? 'bg-[#E11D48]/22 text-[#FB7185] border border-[#E11D48]/45'
                 : 'text-white/55 hover:text-white hover:bg-white/10'
             }`}
           >
-            <Magnet className="w-4 h-4 shrink-0" />
+            <Magnet className="w-[22px] h-[22px] shrink-0" />
           </button>
 
           <button
@@ -1967,13 +1971,13 @@ export default function EditToolDock({
               setOpenPopover(null);
               onOpenLayers?.();
             }}
-            className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-full inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 transition-all shrink-0 active:scale-95"
+            className="relative min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 transition-all shrink-0 active:scale-95"
           >
-            <Layers className="w-4 h-4 shrink-0" />
+            <Layers className="w-[22px] h-[22px] shrink-0" />
             {pageLayerCount > 0 && (
               <span
                 data-testid="edit-layers-count-badge"
-                className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E11D48] text-white text-[9px] font-black flex items-center justify-center tabular-nums shadow"
+                className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E11D48] text-white text-[9px] font-black flex items-center justify-center tabular-nums shadow"
               >
                 {pageLayerCount}
               </span>

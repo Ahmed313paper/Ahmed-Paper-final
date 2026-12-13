@@ -39,6 +39,7 @@ export default function TextFontsManagerView({
   onFontsChanged,
   onClose,
   onNotify,
+  hideBackButton = false,
 }) {
   const { t, lang } = useI18n();
   const isEn = lang === 'en';
@@ -334,43 +335,62 @@ export default function TextFontsManagerView({
         data-testid="fonts-file-input"
       />
 
-      {/* Top Navigation Bar — Physical Right-side crimson "+ إدراج" button */}
-      <div
-        dir="ltr"
-        className="flex items-center justify-between gap-2 pb-1 border-b border-[var(--border-subtle)]"
-      >
-        <button
-          type="button"
-          onClick={onClose}
-          data-testid="fonts-back-btn"
-          className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-sm font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] active:scale-95 transition-all"
+      {/* Top Action Bar — Single "+ إدراج" button when embedded in unified Settings sub-page */}
+      {hideBackButton ? (
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            disabled={isExtracting}
+            onClick={() => fileInputRef.current?.click()}
+            data-testid="fonts-import-btn"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[var(--accent-crimson)] hover:bg-[var(--accent-crimson-hover)] text-white text-xs sm:text-sm font-extrabold shadow-md shadow-[var(--accent-crimson)]/25 active:scale-95 disabled:opacity-60 transition-all shrink-0"
+          >
+            {isExtracting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Plus className="w-4 h-4" />
+            )}
+            <span>{lang === 'ar' ? 'إدراج خط جديد' : 'Import Font'}</span>
+          </button>
+        </div>
+      ) : (
+        <div
+          dir="ltr"
+          className="flex items-center justify-between gap-2 pb-1 border-b border-[var(--border-subtle)]"
         >
-          <ArrowLeft className="w-4 h-4" />
-          <span>{t('back')}</span>
-        </button>
+          <button
+            type="button"
+            onClick={onClose}
+            data-testid="fonts-back-btn"
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-sm font-bold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] active:scale-95 transition-all"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>{t('back')}</span>
+          </button>
 
-        <h2
-          dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          className="text-base font-black text-[var(--text-primary)] truncate text-center"
-        >
-          {t('fontsManagerTitle')}
-        </h2>
+          <h2
+            dir={lang === 'ar' ? 'rtl' : 'ltr'}
+            className="text-base font-black text-[var(--text-primary)] truncate text-center"
+          >
+            {t('fontsManagerTitle')}
+          </h2>
 
-        <button
-          type="button"
-          disabled={isExtracting}
-          onClick={() => fileInputRef.current?.click()}
-          data-testid="fonts-import-btn"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--accent-crimson)] hover:bg-[var(--accent-crimson-hover)] text-white text-xs sm:text-sm font-extrabold shadow-md shadow-[var(--accent-crimson)]/25 active:scale-95 disabled:opacity-60 transition-all shrink-0"
-        >
-          {isExtracting ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <Plus className="w-4 h-4" />
-          )}
-          <span>{lang === 'ar' ? 'إدراج' : 'Import'}</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            disabled={isExtracting}
+            onClick={() => fileInputRef.current?.click()}
+            data-testid="fonts-import-btn"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--accent-crimson)] hover:bg-[var(--accent-crimson-hover)] text-white text-xs sm:text-sm font-extrabold shadow-md shadow-[var(--accent-crimson)]/25 active:scale-95 disabled:opacity-60 transition-all shrink-0"
+          >
+            {isExtracting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Plus className="w-4 h-4" />
+            )}
+            <span>{lang === 'ar' ? 'إدراج' : 'Import'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Ready Font Pack Download Card (.ZIP) */}
       <div

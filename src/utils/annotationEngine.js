@@ -749,8 +749,8 @@ export function resizeObjectWith8Handles(
   const safeRatio = Math.max(0.2, Number(pageRatio) || 0.707);
   const startX = clamp01(box.x);
   const startY = clamp01(box.y);
-  const startW = Math.max(minW, Math.min(0.98, Number(box.width) || 0.24));
-  const startH = Math.max(minH, Math.min(0.98, Number(box.height) || 0.09));
+  const startW = Math.max(minW, Math.min(1, Number(box.width) || 0.24));
+  const startH = Math.max(minH, Math.min(1, Number(box.height) || 0.09));
 
   const isCorner = handle === 'nw' || handle === 'ne' || handle === 'sw' || handle === 'se';
   const isWest = handle === 'nw' || handle === 'w' || handle === 'sw';
@@ -768,20 +768,21 @@ export function resizeObjectWith8Handles(
 
     if (handle === 'n' || handle === 's') {
       const rawH = isNorth ? startH - dy : startH + dy;
-      nextH = Math.max(minH, Math.min(0.92, rawH));
+      nextH = Math.max(minH, Math.min(1, rawH));
       nextW = (nextH * aspect) / safeRatio;
     } else {
       const rawW = isWest ? startW - dx : startW + dx;
-      nextW = Math.max(minW, Math.min(0.94, rawW));
+      nextW = Math.max(minW, Math.min(1, rawW));
       nextH = (nextW * safeRatio) / aspect;
     }
 
-    if (nextW > 0.94) {
-      nextW = 0.94;
+    // Allow resizing freely all the way up to 100% of full page width and height
+    if (nextW > 1) {
+      nextW = 1;
       nextH = (nextW * safeRatio) / aspect;
     }
-    if (nextH > 0.92) {
-      nextH = 0.92;
+    if (nextH > 1) {
+      nextH = 1;
       nextW = (nextH * aspect) / safeRatio;
     }
     if (nextW < minW) {
@@ -907,9 +908,14 @@ export function prepareClipboardObjectForPage(
     ...visualProps
   } = item;
 
+  const freshId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `${item.type || 'ann'}-${crypto.randomUUID()}`
+      : makeAnnotationId(item.type || 'ann');
+
   const cloned = {
     ...visualProps,
-    id: makeAnnotationId(item.type || 'ann'),
+    id: freshId,
     pageNumber: targetPage,
     locked: false,
     createdAt: Date.now(),

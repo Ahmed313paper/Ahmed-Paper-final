@@ -26,7 +26,7 @@ export function clampOfficeZoom(scale) {
  */
 export function computeOfficeDoubleTapZoom(currentZoom) {
   const z = clampOfficeZoom(currentZoom);
-  return Math.abs(z - OFFICE_MIN_ZOOM) < 0.08 ? OFFICE_DOUBLE_TAP_ZOOM : OFFICE_MIN_ZOOM;
+  return Math.abs(z - OFFICE_MIN_ZOOM) < 0.03 ? OFFICE_DOUBLE_TAP_ZOOM : OFFICE_MIN_ZOOM;
 }
 
 /**

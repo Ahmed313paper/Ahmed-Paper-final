@@ -310,6 +310,7 @@ export function AccountSettingsView({
   onFontsChanged,
   onOpenSecretGame,
   onNotify,
+  onSubPageOpenChange,
 }) {
   const { lang, isRtl, t } = useI18n();
   const isEn = lang === 'en';
@@ -514,64 +515,20 @@ export function AccountSettingsView({
     }
   };
 
-  if (showFontsSubView) {
-    return (
-      <div className="select-none space-y-4">
-        <button
-          type="button"
-          onClick={() => setShowFontsSubView(false)}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] text-xs font-extrabold text-[#09090B] dark:text-white"
-        >
-          <BackIcon className="w-4 h-4 text-[#DC2626]" />
-          <span>{isEn ? 'Back to Appearance & Language' : 'العودة إلى المظهر واللغة'}</span>
-        </button>
-        <ModuleErrorBoundary
-          moduleName={t('settingsFontsTitle')}
-          onBackHome={() => setShowFontsSubView(false)}
-        >
-          <Suspense
-            fallback={
-              <div className="py-12 flex justify-center">
-                <Loader2 className="w-6 h-6 animate-spin text-[#DC2626]" />
-              </div>
-            }
-          >
-            <TextFontsManagerView
-              onBack={() => setShowFontsSubView(false)}
-              onFontsChanged={onFontsChanged}
-              onNotify={onNotify}
-            />
-          </Suspense>
-        </ModuleErrorBoundary>
-      </div>
-    );
-  }
-
-  if (showHistorySubView) {
-    return (
-      <div className="select-none space-y-4">
-        <button
-          type="button"
-          onClick={() => setShowHistorySubView(false)}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] text-xs font-extrabold text-[#09090B] dark:text-white"
-        >
-          <BackIcon className="w-4 h-4 text-[#DC2626]" />
-          <span>{isEn ? 'Back to Storage & Files' : 'العودة إلى التخزين والملفات'}</span>
-        </button>
-        <HistoryView
-          history={history}
-          onOpenTool={onOpenTool}
-          onDeleteEntry={onDeleteHistoryEntry}
-          onClearAll={onClearHistory}
-        />
-      </div>
-    );
-  }
+  // Inform App shell whenever any Settings sub-page (including Fonts & History) is active
+  // so main TopHeader & Bottom NavShell stay completely hidden inside sub-pages.
+  const isAnySubPageOpen = Boolean(activeSubPage || showFontsSubView || showHistorySubView);
+  useEffect(() => {
+    onSubPageOpenChange?.(isAnySubPageOpen);
+    return () => {
+      onSubPageOpenChange?.(false);
+    };
+  }, [isAnySubPageOpen, onSubPageOpenChange]);
 
   // =========================================================================
-  // SUB-PAGE WRAPPER (with sticky ← header & pt-[calc(4.75rem+env(safe-area-inset-top))])
+  // UNIFIED SUB-PAGE WRAPPER (Title on right in RTL, strictly ONE exit arrow ← on left)
   // =========================================================================
-  if (activeSubPage) {
+  if (isAnySubPageOpen) {
     const subPageTitles = {
       appearance: isEn ? 'Appearance & Language' : 'المظهر واللغة',
       reader: isEn ? 'Reader & Performance' : 'القارئ والأداء',
@@ -579,33 +536,85 @@ export function AccountSettingsView({
       share: isEn ? 'Share & Support' : 'المشاركة والدعم',
       about: isEn ? 'About App & Updates' : 'حول التطبيق والتحديثات',
     };
+    const currentSubPageTitle = showFontsSubView
+      ? isEn
+        ? 'Custom Document Fonts'
+        : 'خطوط النصوص'
+      : showHistorySubView
+        ? isEn
+          ? 'Operation History'
+          : 'سجل العمليات'
+        : subPageTitles[activeSubPage] || '';
+
+    const handleUnifiedSubPageBack = () => {
+      if (showFontsSubView) {
+        setShowFontsSubView(false);
+      } else if (showHistorySubView) {
+        setShowHistorySubView(false);
+      } else {
+        setActiveSubPage(null);
+      }
+    };
+
+    // Single exit arrow positioned on the physical left in RTL (←) and mirrored in LTR (→)
+    const ExitArrowIcon = isRtl ? ArrowLeft : ArrowRight;
 
     return (
       <div
-        data-testid={`settings-subpage-${activeSubPage}`}
+        data-testid={`settings-subpage-${showFontsSubView ? 'fonts' : showHistorySubView ? 'history' : activeSubPage}`}
         className="select-none relative min-h-[70vh]"
       >
-        {/* Fixed/Sticky Sub-Page Header */}
+        {/* Single Unified Sticky Sub-Page Header — opaque surface (zero heavy backdrop-blur) */}
         <div
           style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 10px)' }}
-          className="fixed top-0 inset-x-0 lg:start-20 z-50 px-4 pb-3 bg-[#FAFAFA]/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-[#E5E7EB] dark:border-[#222226] flex items-center gap-3"
+          className="fixed top-0 inset-x-0 z-50 px-4 pb-3 bg-[#FAFAFA] dark:bg-[#000000] border-b border-[#E5E7EB] dark:border-[#222226] flex items-center justify-between gap-3"
         >
+          <h1 className="text-base sm:text-lg font-extrabold text-[#09090B] dark:text-white truncate">
+            {currentSubPageTitle}
+          </h1>
           <button
             type="button"
             data-testid="settings-subpage-back-btn"
-            onClick={() => setActiveSubPage(null)}
+            onClick={handleUnifiedSubPageBack}
             aria-label={t('back')}
-            className="w-10 h-10 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] text-[#09090B] dark:text-white inline-flex items-center justify-center shrink-0 hover:border-[#DC2626]/60 transition-colors"
+            className="w-10 h-10 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] text-[#09090B] dark:text-white inline-flex items-center justify-center shrink-0 hover:border-[#DC2626]/60 active:scale-95 transition-colors"
           >
-            <BackIcon className="w-4 h-4 text-[#DC2626]" />
+            <ExitArrowIcon className="w-4 h-4 text-[#DC2626]" />
           </button>
-          <h1 className="text-base sm:text-lg font-extrabold text-[#09090B] dark:text-white truncate">
-            {subPageTitles[activeSubPage]}
-          </h1>
         </div>
 
         {/* Sub-Page Content with strict safe-area top clearance so top card never clips */}
-        <div className="pt-[calc(4.75rem+env(safe-area-inset-top))] space-y-4 pb-8">
+        <div className="pt-[calc(4.25rem+env(safe-area-inset-top))] space-y-4 pb-8">
+          {showFontsSubView ? (
+            <ModuleErrorBoundary
+              moduleName={t('settingsFontsTitle')}
+              onBackHome={() => setShowFontsSubView(false)}
+            >
+              <Suspense
+                fallback={
+                  <div className="py-12 flex justify-center">
+                    <Loader2 className="w-6 h-6 animate-spin text-[#DC2626]" />
+                  </div>
+                }
+              >
+                <TextFontsManagerView
+                  customFonts={customFonts}
+                  hideBackButton
+                  onClose={() => setShowFontsSubView(false)}
+                  onFontsChanged={onFontsChanged}
+                  onNotify={onNotify}
+                />
+              </Suspense>
+            </ModuleErrorBoundary>
+          ) : showHistorySubView ? (
+            <HistoryView
+              history={history}
+              onOpenTool={onOpenTool}
+              onDeleteEntry={onDeleteHistoryEntry}
+              onClearAll={onClearHistory}
+            />
+          ) : (
+            <>
           {/* 1. APPEARANCE & LANGUAGE */}
           {activeSubPage === 'appearance' && (
             <>
@@ -1305,6 +1314,8 @@ export function AccountSettingsView({
                   com.mirva.ahmedpaper • v{APP_CURRENT_VERSION} (400)
                 </p>
               </section>
+            </>
+          )}
             </>
           )}
         </div>
