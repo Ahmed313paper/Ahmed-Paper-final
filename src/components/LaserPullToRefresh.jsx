@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Loader2, RefreshCw } from 'lucide-react';
 import { useI18n } from '../utils/i18n.js';
 import {
   triggerHaptic,
@@ -247,15 +248,20 @@ export function LaserPullToRefresh({ enabled = false, onRefresh, scrollContainer
               <span
                 className={`inline-flex items-center gap-2 ${
                   phase === 'armed' || phase === 'syncing'
-                    ? 'text-[#E52521]'
+                    ? 'text-[#DC2626]'
                     : 'text-[#52525B] dark:text-[#A1A1AA]'
                 }`}
               >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full bg-[#E52521] shadow-[0_0_8px_#E52521] ${
-                    phase === 'syncing' ? 'animate-pulse' : ''
-                  }`}
-                />
+                {phase === 'syncing' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DC2626] shrink-0" />
+                ) : (
+                  <RefreshCw
+                    style={{ transform: `rotate(${Math.round(pullState.progress * 180)}deg)` }}
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-75 ${
+                      phase === 'armed' ? 'text-[#DC2626]' : 'text-[#DC2626]/75'
+                    }`}
+                  />
+                )}
                 <span>{statusText}</span>
               </span>
             )}

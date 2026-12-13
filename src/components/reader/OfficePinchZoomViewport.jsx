@@ -24,6 +24,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
   {
     zoom: controlledZoom,
     onZoomChange,
+    onSingleTap,
     centerContent = false,
     scrollElementRef = null,
     className = '',
@@ -65,9 +66,14 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
 
   const [viewportSize, setViewportSize] = useState({ width: 390, height: 640 });
   const pinchRef = useRef(null);
+  const pinchRafRef = useRef(null);
   const animRafRef = useRef(null);
   const lastTapRef = useRef(null);
+  const singleTapTimerRef = useRef(null);
+  const touchDownRef = useRef(null);
   const lastPinchEndRef = useRef(0);
+  const onSingleTapRef = useRef(onSingleTap);
+  onSingleTapRef.current = onSingleTap;
 
   const showZoomBadge = useCallback((scaleValue) => {
     const badge = zoomBadgeRef.current;
@@ -88,6 +94,8 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
     return () => {
       if (badgeTimerRef.current) window.clearTimeout(badgeTimerRef.current);
       if (animRafRef.current) window.cancelAnimationFrame(animRafRef.current);
+      if (pinchRafRef.current) window.cancelAnimationFrame(pinchRafRef.current);
+      if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
     };
   }, []);
 
@@ -246,7 +254,20 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
     if (!container) return undefined;
 
     const onTouchStart = (e) => {
+      if (e.touches.length === 1) {
+        touchDownRef.current = {
+          x: e.touches[0].clientX,
+          y: e.touches[0].clientY,
+          time: Date.now(),
+          moved: false,
+        };
+      }
       if (e.touches.length === 2) {
+        touchDownRef.current = null;
+        if (singleTapTimerRef.current) {
+          window.clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
         stopAnim();
         const t0 = e.touches[0];
         const t1 = e.touches[1];
@@ -262,6 +283,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
           lastMidX: midX,
           lastMidY: midY,
           lastZoom: zoomRef.current,
+          lastScale: 1,
           lastTx: 0,
           lastTy: 0,
           startScrollLeft: container.scrollLeft,
@@ -271,6 +293,12 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
     };
 
     const onTouchMove = (e) => {
+      if (e.touches.length === 1 && touchDownRef.current) {
+        const dx = Math.abs(e.touches[0].clientX - touchDownRef.current.x);
+        const dy = Math.abs(e.touches[0].clientY - touchDownRef.current.y);
+        if (dx > 8 || dy > 8) touchDownRef.current.moved = true;
+        return;
+      }
       if (e.touches.length !== 2 || !pinchRef.current) return;
       e.preventDefault();
 
@@ -296,20 +324,32 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
       });
 
       pinchRef.current.lastZoom = cam.targetZoom;
+      pinchRef.current.lastScale = cam.relScale;
       pinchRef.current.lastMidX = midX;
       pinchRef.current.lastMidY = midY;
       pinchRef.current.lastTx = cam.tx;
       pinchRef.current.lastTy = cam.ty;
 
-      if (stageRef.current) {
-        stageRef.current.style.transformOrigin = '0 0';
-        stageRef.current.style.transform = `translate3d(${cam.tx}px, ${cam.ty}px, 0) scale(${cam.relScale.toFixed(4)})`;
+      // Coalesce live GPU transform into requestAnimationFrame (zero React state mutations during gesture)
+      if (!pinchRafRef.current) {
+        pinchRafRef.current = window.requestAnimationFrame(() => {
+          pinchRafRef.current = null;
+          const snap = pinchRef.current;
+          if (!snap || !stageRef.current) return;
+          stageRef.current.style.willChange = 'transform';
+          stageRef.current.style.transformOrigin = '0 0';
+          stageRef.current.style.transform = `translate3d(${snap.lastTx.toFixed(2)}px, ${snap.lastTy.toFixed(2)}px, 0) scale(${snap.lastScale.toFixed(4)})`;
+          showZoomBadge(snap.lastZoom);
+        });
       }
-      showZoomBadge(cam.targetZoom);
     };
 
     const onTouchEnd = (e) => {
       if (pinchRef.current && e.touches.length < 2) {
+        if (pinchRafRef.current) {
+          window.cancelAnimationFrame(pinchRafRef.current);
+          pinchRafRef.current = null;
+        }
         const snap = pinchRef.current;
         pinchRef.current = null;
         lastPinchEndRef.current = Date.now();
@@ -319,17 +359,21 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
         return;
       }
 
-      // Single-finger double-tap quick zoom (1.0x <-> 2.0x)
+      // Single-finger double-tap quick zoom (1.0x <-> 2.0x) or single-tap chrome reveal
       if (
         e.changedTouches.length === 1 &&
         e.touches.length === 0 &&
         !pinchRef.current &&
         Date.now() - lastPinchEndRef.current > 350
       ) {
+        const down = touchDownRef.current;
+        touchDownRef.current = null;
         const targetEl = e.target;
         if (targetEl?.closest?.('button, a, input, [data-reader-floating-ui="true"]')) {
           return;
         }
+        if (down?.moved) return;
+
         const touch = e.changedTouches[0];
         const now = Date.now();
         const prev = lastTapRef.current;
@@ -338,11 +382,22 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
           now - prev.time < 300 &&
           Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 28
         ) {
+          if (singleTapTimerRef.current) {
+            window.clearTimeout(singleTapTimerRef.current);
+            singleTapTimerRef.current = null;
+          }
           lastTapRef.current = null;
           const next = computeOfficeDoubleTapZoom(zoomRef.current);
           animateZoomTo(next, touch.clientX, touch.clientY);
         } else {
           lastTapRef.current = { time: now, x: touch.clientX, y: touch.clientY };
+          if (typeof onSingleTapRef.current === 'function') {
+            if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
+            singleTapTimerRef.current = window.setTimeout(() => {
+              singleTapTimerRef.current = null;
+              onSingleTapRef.current?.();
+            }, 260);
+          }
         }
       }
     };

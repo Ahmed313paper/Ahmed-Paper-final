@@ -9,6 +9,7 @@ import { InstallPromptBanner } from './components/InstallPromptBanner.jsx';
 import { DownloadCenterModal } from './components/DownloadCenterModal.jsx';
 import { UpdateBanner } from './components/UpdateBanner.jsx';
 import { GlobalDropModal } from './components/GlobalDropModal.jsx';
+import { FileSearchModal } from './components/FileSearchModal.jsx';
 import { LaserPullToRefresh } from './components/LaserPullToRefresh.jsx';
 import { SmartRightScrollbar } from './components/SmartRightScrollbar.jsx';
 import { HomeHubView } from './components/views/HomeHubView.jsx';
@@ -276,8 +277,13 @@ export default function App() {
   const [openReaderTabs, setOpenReaderTabs] = useState([]);
   const [activeReaderTabId, setActiveReaderTabId] = useState(null);
 
-  // Shared Global Header Search Query (filters files on Home or tools on Actions)
+  // Shared Global Header Search Query & Files-Only Search Modal + Library Header Context
   const [searchQuery, setSearchQuery] = useState('');
+  const [fileSearchOpen, setFileSearchOpen] = useState(false);
+  const [libraryHeaderCtx, setLibraryHeaderCtx] = useState({
+    isLibraryTab: false,
+    isInsideFolder: false,
+  });
 
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'actions' | 'account'
   const [activeToolId, setActiveToolId] = useState(null); // null or any V2_TOOLS id
@@ -689,7 +695,10 @@ export default function App() {
     async ({ showFeedbackToast = false } = {}) => {
       setIsCheckingUpdates(true);
       try {
-        await refreshVaultList();
+        await Promise.all([
+          refreshVaultList(),
+          refreshNativeDeviceLibrary().catch(() => {}),
+        ]);
         const result = await checkCombinedUpdates();
         if (result.remoteVersion) {
           setVersionInfo(result.remoteVersion);
@@ -714,7 +723,7 @@ export default function App() {
         setIsCheckingUpdates(false);
       }
     },
-    [refreshVaultList, checkCombinedUpdates, i18nValue, notify]
+    [refreshVaultList, refreshNativeDeviceLibrary, checkCombinedUpdates, i18nValue, notify]
   );
 
   // Silent background auto-update check on mount (strictly non-blocking when offline)
@@ -2660,6 +2669,7 @@ export default function App() {
   // Keep latest navigation state in ref for popstate & Capacitor backButton handlers
   navStateRef.current = {
     droppedFile,
+    fileSearchOpen,
     downloadCenterOpen,
     quickActionOpen,
     sheetPreviewOpen: Boolean(sheetPreviewState),
@@ -2680,6 +2690,7 @@ export default function App() {
       activeReaderTabId ||
       compareModeState.open ||
       quickActionOpen ||
+      fileSearchOpen ||
       downloadCenterOpen ||
       sheetPreviewState ||
       droppedFile ||
@@ -2700,6 +2711,7 @@ export default function App() {
     activeReaderTabId,
     compareModeState.open,
     quickActionOpen,
+    fileSearchOpen,
     downloadCenterOpen,
     sheetPreviewState,
     droppedFile,
@@ -2747,14 +2759,16 @@ export default function App() {
 
       // Priority 2: Top-level app modals/sheets & Dual-Pane Compare
       const hasOpenModal = Boolean(
-        s.droppedFile ||
+        s.fileSearchOpen ||
+          s.droppedFile ||
           s.sheetPreviewOpen ||
           s.downloadCenterOpen ||
           s.quickActionOpen ||
           s.compareModeOpen
       );
       if (hasOpenModal) {
-        if (s.droppedFile) setDroppedFile(null);
+        if (s.fileSearchOpen) setFileSearchOpen(false);
+        else if (s.droppedFile) setDroppedFile(null);
         else if (s.sheetPreviewOpen) setSheetPreviewState(null);
         else if (s.downloadCenterOpen) setDownloadCenterOpen(false);
         else if (s.quickActionOpen) setQuickActionOpen(false);
@@ -2873,19 +2887,20 @@ export default function App() {
           <div className={`${isRtl ? 'lg:pr-20' : 'lg:pl-20'} flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden`}>
             {!activeReaderTabId && !compareModeState.open && (
               <TopHeader
-                activeTab={activeTab}
                 activeToolId={activeToolId}
-                resolvedTheme={resolvedTheme}
-                themePreference={settings.theme}
-                searchQuery={searchQuery}
-                onSearchChange={setSearchQuery}
-                onCycleTheme={handleCycleTheme}
+                showNewFolderButton={
+                  activeTab === 'home' &&
+                  !activeToolId &&
+                  libraryHeaderCtx.isLibraryTab &&
+                  !libraryHeaderCtx.isInsideFolder
+                }
+                onNewFolderClick={() => setOpenCreateFolderSignal((n) => n + 1)}
+                onOpenFileSearch={() => setFileSearchOpen(true)}
                 onOpenDownloadCenter={() => {
                   setDownloadCenterOpen(true);
                   handleSoftSync({ showFeedbackToast: false });
                 }}
                 hasUpdateAvailable={Boolean(remoteUpdate)}
-                isInstalledApp={isInstalledApp}
                 onBackHome={handleBackHome}
                 onSelectTool={handleOpenTool}
               />
@@ -3084,6 +3099,7 @@ export default function App() {
                       onRenameFolder={handleRenameFolder}
                       onDeleteFolder={handleDeleteFolder}
                       onAssignFileToFolder={handleAssignFileToFolder}
+                      onLibraryContextChange={setLibraryHeaderCtx}
                     />
                   )}
 
@@ -3265,6 +3281,24 @@ export default function App() {
           )}
 
           <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+
+          {/* Global Files-Only Search Modal (PDF, DOCX, DOC, PPTX, PPT across all sources) */}
+          <FileSearchModal
+            isOpen={fileSearchOpen}
+            onClose={() => setFileSearchOpen(false)}
+            vaultFiles={vaultFiles}
+            deviceFolders={deviceFolders}
+            mirvaDownloads={mirvaDownloads}
+            linkedFiles={linkedFiles}
+            folders={vaultFolders}
+            onSelectFile={(doc) => {
+              if (doc._kind === 'device' || (doc.nativePath && !vaultFiles.some((f) => f.id === doc.id))) {
+                handleOpenNativeDeviceFile(doc);
+              } else {
+                openVaultRecordInReader(doc);
+              }
+            }}
+          />
 
           {isSecretGameOpen && (
             <Suspense fallback={null}>

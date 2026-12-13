@@ -1554,33 +1554,30 @@ export default function FocusPdfReader({
 
   const resolveCurrentlyVisiblePage = useCallback(() => {
     const container = scrollContainerRef.current;
-    if (!container) return currentPageRef.current || currentPage || 1;
+    if (!container) return Math.max(1, Number(currentPageRef.current) || 1);
     const containerRect = container.getBoundingClientRect();
-    const centerY = containerRect.top + containerRect.height / 2;
+    const midY = containerRect.top + containerRect.height / 2;
 
-    let bestPage = currentPageRef.current || currentPage || 1;
-    let maxVisibleRatio = -1;
+    let closestPage = null;
+    let closestDist = Infinity;
 
-    const pageEls = container.querySelectorAll('[data-reader-page]');
+    const pageEls = container.querySelectorAll('[data-page-number], [data-reader-page]');
     for (const el of pageEls) {
-      const pageNum = Number(el.getAttribute('data-reader-page'));
-      if (!pageNum) continue;
+      const pageNum = Number(
+        el.getAttribute('data-page-number') || el.getAttribute('data-reader-page')
+      );
+      if (!Number.isFinite(pageNum) || pageNum < 1) continue;
       const r = el.getBoundingClientRect();
-      const visibleTop = Math.max(r.top, containerRect.top);
-      const visibleBottom = Math.min(r.bottom, containerRect.bottom);
-      const visibleHeight = Math.max(0, visibleBottom - visibleTop);
-      const ratio = visibleHeight / Math.max(1, r.height);
-
-      if (r.top <= centerY && r.bottom >= centerY) {
-        return pageNum;
-      }
-      if (ratio > maxVisibleRatio) {
-        maxVisibleRatio = ratio;
-        bestPage = pageNum;
+      if (r.height <= 0) continue;
+      const pageMidY = r.top + r.height / 2;
+      const dist = Math.abs(pageMidY - midY);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestPage = pageNum;
       }
     }
-    return bestPage;
-  }, [currentPage]);
+    return closestPage || Math.max(1, Number(currentPageRef.current) || 1);
+  }, []);
 
   const handleCopyAnnotation = useCallback(
     (item) => {
@@ -1610,7 +1607,12 @@ export default function FocusPdfReader({
 
   const handlePasteClipboard = useCallback(() => {
     if (!clipboardItem) return;
-    const targetPage = Math.max(1, resolveCurrentlyVisiblePage() || currentPageRef.current || currentPage || 1);
+    const container = scrollContainerRef.current;
+    const savedScrollTop = container ? container.scrollTop : null;
+    const savedScrollLeft = container ? container.scrollLeft : null;
+
+    // Compute live active viewport page at exact click time (NEVER copiedItem.page or prior selection)
+    const targetPage = Math.max(1, resolveCurrentlyVisiblePage());
     const prevStagger = pasteStaggerRef.current;
     const nextCount = prevStagger.page === targetPage ? prevStagger.count + 1 : 0;
     pasteStaggerRef.current = { page: targetPage, count: nextCount };
@@ -1621,7 +1623,7 @@ export default function FocusPdfReader({
     });
     if (!pasted) return;
 
-    // Keep reader firmly anchored on the active page without jumping back to source page
+    // Keep reader firmly anchored on targetPage and suppress any scroll-to-selection jump
     currentPageRef.current = targetPage;
     if (currentPage !== targetPage) {
       setCurrentPage(targetPage);
@@ -1629,6 +1631,14 @@ export default function FocusPdfReader({
     commitAnnotations((prev) => [...prev, pasted]);
     setActiveTool('select');
     setSelectedAnnotationId(pasted.id);
+    if (container && savedScrollTop !== null) {
+      window.requestAnimationFrame(() => {
+        if (Math.abs(container.scrollTop - savedScrollTop) > 4) {
+          container.scrollTop = savedScrollTop;
+          container.scrollLeft = savedScrollLeft ?? container.scrollLeft;
+        }
+      });
+    }
     triggerHaptic(10);
     onNotify?.(t('editObjectPastedToast'), 'success');
   }, [clipboardItem, currentPage, resolveCurrentlyVisiblePage, commitAnnotations, onNotify, t]);
@@ -4550,6 +4560,8 @@ export default function FocusPdfReader({
                 laserActive={laserActive}
                 laserColor={laserColor}
                 stylusOnly={palmRejectionEnabled}
+                chromeVisible={chromeVisible}
+                onChromeVisibleChange={setChromeVisible}
                 onToggleLaser={() => setLaserActive((v) => !v)}
                 onSelectLaserColor={setLaserColor}
                 onPageCountResolved={(n) => {

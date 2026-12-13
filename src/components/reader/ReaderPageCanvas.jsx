@@ -721,6 +721,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
     <div
       ref={wrapperRef}
       data-reader-page={pageNumber}
+      data-page-number={pageNumber}
       data-page-rendered={rendered ? 'true' : 'false'}
       data-auto-cropped={cropLayout.active ? 'true' : 'false'}
       onPointerDown={handlePagePointerDown}

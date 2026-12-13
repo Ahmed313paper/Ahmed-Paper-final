@@ -4,7 +4,6 @@ import {
   FileDown,
   LayoutGrid,
   Loader2,
-  Sparkles,
   X,
   ZoomIn,
   ZoomOut,
@@ -130,15 +129,6 @@ const PptxVerticalPageCard = React.memo(function PptxVerticalPageCard({
           />
         )}
       </div>
-
-      {/* Subtle Xodo-style Page Badge (1 / 15) */}
-      <div
-        dir="ltr"
-        data-testid={`pptx-page-badge-${slideNumber}`}
-        className="pointer-events-none select-none absolute bottom-2 right-2.5 z-10 px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-white text-[10px] font-mono font-bold tabular-nums shadow"
-      >
-        {slideNumber} / {totalSlides}
-      </div>
     </div>
   );
 });
@@ -160,6 +150,8 @@ export function PptxDocumentViewer({
   laserActive = false,
   laserColor = '#E11D48',
   stylusOnly = false,
+  chromeVisible = true,
+  onChromeVisibleChange,
   onToggleLaser,
   onSelectLaserColor,
   onPageCountResolved,
@@ -173,6 +165,11 @@ export function PptxDocumentViewer({
   const viewportRef = useRef(null);
   const scrollElRef = useRef(null);
   const slideCardRefs = useRef(new Map());
+  const lastScrollTopRef = useRef(0);
+  const chromeVisibleRef = useRef(chromeVisible);
+  chromeVisibleRef.current = chromeVisible;
+  const onChromeVisibleChangeRef = useRef(onChromeVisibleChange);
+  onChromeVisibleChangeRef.current = onChromeVisibleChange;
 
   // Stable refs decouple parent callbacks & initialSlide from ZIP parsing effect (prevents infinite reload loop)
   const initialSlideRef = useRef(initialSlide);
@@ -185,6 +182,21 @@ export function PptxDocumentViewer({
   onSlideChangeRef.current = onSlideChange;
 
   const currentSlideRef = useRef(Math.max(1, Number(initialSlide) || 1));
+
+  const [localChromeVisible, setLocalChromeVisible] = useState(true);
+  const isHeaderShown = onChromeVisibleChange ? chromeVisible : localChromeVisible;
+  const setHeaderShown = useCallback(
+    (next) => {
+      const resolved = typeof next === 'function' ? next(chromeVisibleRef.current) : Boolean(next);
+      chromeVisibleRef.current = resolved;
+      if (onChromeVisibleChangeRef.current) {
+        onChromeVisibleChangeRef.current(resolved);
+      } else {
+        setLocalChromeVisible(resolved);
+      }
+    },
+    []
+  );
 
   const [deck, setDeck] = useState(null);
   const [status, setStatus] = useState('loading');
@@ -317,6 +329,18 @@ export function PptxDocumentViewer({
     };
 
     const onScroll = () => {
+      // Scroll-direction auto-hide top header (works identically in portrait & landscape)
+      const st = container.scrollTop || 0;
+      const delta = st - lastScrollTopRef.current;
+      if (st <= 24) {
+        if (!chromeVisibleRef.current) setHeaderShown(true);
+      } else if (delta > 16 && st > 44) {
+        if (chromeVisibleRef.current) setHeaderShown(false);
+      } else if (delta < -12) {
+        if (!chromeVisibleRef.current) setHeaderShown(true);
+      }
+      lastScrollTopRef.current = st;
+
       if (rafId) return;
       rafId = window.requestAnimationFrame(computeVisible);
     };
@@ -434,8 +458,16 @@ export function PptxDocumentViewer({
       data-testid="pptx-document-viewer"
       className="relative flex-1 min-h-0 flex flex-col bg-[#18181B] dark:bg-[#050507] overflow-hidden"
     >
-      {/* Compact Xodo-Style PPTX Toolbar (no slideshow arrows/animations) */}
-      <div className="shrink-0 relative z-20 isolate pointer-events-auto select-none flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 border-b border-white/10 bg-[#111114] text-white">
+      {/* Compact Xodo-Style PPTX Toolbar (auto-hides smoothly on scroll down; zero duplicate laser button) */}
+      <div
+        data-reader-floating-ui="true"
+        data-testid="pptx-top-toolbar"
+        className={`shrink-0 relative z-20 isolate select-none flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 bg-[#111114] text-white transition-all duration-200 ${
+          isHeaderShown
+            ? 'max-h-14 py-1.5 border-b border-white/10 translate-y-0 opacity-100 pointer-events-auto'
+            : 'max-h-0 py-0 border-b-0 -translate-y-full opacity-0 overflow-hidden pointer-events-none'
+        }`}
+      >
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span className="px-2 py-0.5 rounded-md bg-[#EA580C]/20 text-[#FB923C] text-[10px] font-extrabold tracking-wide whitespace-nowrap">
             PPTX
@@ -483,22 +515,6 @@ export function PptxDocumentViewer({
           >
             <ZoomIn className="w-4 h-4" />
           </button>
-
-          {typeof onToggleLaser === 'function' && (
-            <button
-              type="button"
-              onClick={onToggleLaser}
-              data-testid="pptx-laser-toggle"
-              className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
-                laserActive
-                  ? 'bg-[#DC2626] text-white'
-                  : 'border border-white/15 text-white'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{isEn ? 'Laser' : 'ليزر'}</span>
-            </button>
-          )}
 
           <button
             type="button"
@@ -598,6 +614,7 @@ export function PptxDocumentViewer({
             scrollElementRef={scrollElRef}
             zoom={zoom}
             onZoomChange={setZoom}
+            onSingleTap={() => setHeaderShown((v) => !v)}
             centerContent={false}
             testId="pptx-pinch-viewport"
           >

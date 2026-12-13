@@ -1348,11 +1348,23 @@ export function AccountSettingsView({
         <div className="relative min-w-0 flex-1">
           <h1
             dir="ltr"
-            className={`text-xl font-black italic tracking-tight text-white leading-tight truncate ${
-              isRtl ? 'text-right' : 'text-left'
+            aria-label="Ahmed's Paper"
+            className={`inline-flex items-baseline gap-1 leading-none whitespace-nowrap ${
+              isRtl ? 'w-full justify-end' : 'justify-start'
             }`}
           >
-            Ahmed&apos;s Paper
+            <span className="font-brand text-[1.75rem] font-normal tracking-normal text-white">
+              Ahmed&apos;s
+            </span>
+            <span className="font-brand text-[1.75rem] font-bold tracking-normal text-white">
+              Paper
+            </span>
+            <span
+              className="text-xs font-sans font-medium text-white/80 leading-none -ms-0.5"
+              aria-hidden="true"
+            >
+              ©
+            </span>
           </h1>
           <p className="mt-1 text-xs font-bold text-white/90 truncate">
             {isEn

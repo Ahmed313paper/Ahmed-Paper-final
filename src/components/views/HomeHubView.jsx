@@ -89,31 +89,31 @@ function formatFriendlyDeviceFolderName(folder, lang = 'ar') {
   const isEn = lang === 'en';
 
   if (combined.includes('whatsapp business')) {
-    return isEn ? 'WhatsApp Business' : 'واتساب للأعمال • WhatsApp Business';
+    return isEn ? 'WhatsApp Business' : 'واتساب للأعمال';
   }
   if (combined.includes('whatsapp')) {
-    return isEn ? 'WhatsApp Documents' : 'مستندات واتساب • WhatsApp Documents';
+    return isEn ? 'WhatsApp Documents' : 'مستندات واتساب';
   }
   if (combined.includes('telegram')) {
-    return isEn ? 'Telegram' : 'تيليغرام • Telegram';
+    return isEn ? 'Telegram' : 'تيليغرام';
   }
   if (combined.includes('ahmedspaper') || combined.includes('mirva')) {
-    return isEn ? "Ahmed's Paper" : "أوراق أحمد • Ahmed's Paper";
+    return isEn ? "Ahmed's Paper" : 'أوراق أحمد';
   }
   if (nameLower === 'download' || nameLower === 'downloads') {
-    return isEn ? 'Downloads' : 'التنزيلات • Download';
+    return isEn ? 'Downloads' : 'التنزيلات';
   }
   if (nameLower === 'documents' || nameLower === 'document') {
-    return isEn ? 'Documents' : 'المستندات • Documents';
+    return isEn ? 'Documents' : 'المستندات';
   }
   if (nameLower === 'dcim' || nameLower === 'pictures') {
-    return isEn ? 'Pictures' : 'الصور • Pictures';
+    return isEn ? 'Pictures' : 'الصور';
   }
   if (nameLower === 'screenshots') {
-    return isEn ? 'Screenshots' : 'لقطات الشاشة • Screenshots';
+    return isEn ? 'Screenshots' : 'لقطات الشاشة';
   }
   if (nameLower === 'bluetooth') {
-    return isEn ? 'Bluetooth' : 'البلوتوث • Bluetooth';
+    return isEn ? 'Bluetooth' : 'البلوتوث';
   }
   return rawName || (isEn ? 'Documents' : 'المستندات');
 }
@@ -804,6 +804,7 @@ export function HomeHubView({
   onRenameFolder,
   onDeleteFolder,
   onAssignFileToFolder,
+  onLibraryContextChange,
 }) {
   const { lang, isRtl, t } = useI18n();
   const [filterTab, setFilterTab] = useState('recent'); // 'recent' | 'downloads' | 'library' | 'favorites'
@@ -1290,6 +1291,14 @@ export function HomeHubView({
   const activeSortOption = sortOptions.find((opt) => opt.id === sortBy) || sortOptions[0];
   const isInsideLibraryFolder = filterTab === 'library' && Boolean(activeCustomFolder || activeDeviceFolder);
 
+  // Inform App header whether contextual "+ مجلد جديد" button should appear (strictly on My Library root)
+  useEffect(() => {
+    onLibraryContextChange?.({
+      isLibraryTab: filterTab === 'library',
+      isInsideFolder: isInsideLibraryFolder,
+    });
+  }, [filterTab, isInsideLibraryFolder, onLibraryContextChange]);
+
   const subHeaderLabel =
     filterTab === 'downloads'
       ? t('homeTabDownloads')
@@ -1527,37 +1536,6 @@ export function HomeHubView({
               </div>
             )}
 
-            {filterTab === 'library' && !isInsideLibraryFolder && (
-              <>
-                {isNativeAndroid && storagePermissionGranted && (
-                  <button
-                    type="button"
-                    disabled={isScanningDevice}
-                    onClick={() => onRescanDeviceDocuments?.()}
-                    data-testid="library-rescan-btn"
-                    className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-full border border-[#E5E7EB] dark:border-white/12 bg-white dark:bg-[#141418] text-[#09090B] dark:text-white text-xs font-bold whitespace-nowrap transition-colors disabled:opacity-60"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 text-[#DC2626] ${isScanningDevice ? 'animate-spin' : ''}`}
-                    />
-                    <span>{t('homeLibraryRescanBtn')}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  data-testid="folders-new-btn"
-                  onClick={() => {
-                    setFolderNameInput('');
-                    setFolderModalMode({ type: 'create' });
-                  }}
-                  className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold whitespace-nowrap transition-colors select-none"
-                >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                  <span>{t('homeFoldersNewBtn')}</span>
-                </button>
-              </>
-            )}
           </div>
         </div>
       </div>

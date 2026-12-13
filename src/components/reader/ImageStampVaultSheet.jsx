@@ -40,7 +40,7 @@ export function ImageStampVaultSheet({
   onToast,
 }) {
   const { t } = useI18n();
-  const [activeTab, setActiveTab] = useState('vault'); // 'image' | 'vault'
+  const [activeTab, setActiveTab] = useState('image'); // 'image' | 'vault'
   const [stamps, setStamps] = useState([]);
   const [loading, setLoading] = useState(false);
   const [stampLabel, setStampLabel] = useState('');
@@ -49,6 +49,7 @@ export function ImageStampVaultSheet({
 
   useEffect(() => {
     if (!isOpen) return;
+    setActiveTab('image');
     setLoading(true);
     listSavedStamps()
       .then((rows) => setStamps(rows))

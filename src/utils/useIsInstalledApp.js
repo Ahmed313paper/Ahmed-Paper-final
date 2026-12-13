@@ -100,7 +100,7 @@ export function triggerHaptic(durationMs = 10) {
   }
 }
 
-export const PTR_THRESHOLD_PX = 68;
+export const PTR_THRESHOLD_PX = 64;
 export const PTR_MAX_PULL_PX = 108;
 
 /**

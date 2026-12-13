@@ -4,53 +4,35 @@ import {
   ArrowRight,
   ArrowLeft,
   ChevronDown,
-  Moon,
-  Sun,
   Check,
   Download,
+  FolderPlus,
   Search,
-  X,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.jsx';
 import { V2_TOOLS, getToolById, getLocalizedTool } from '../utils/toolsRegistry.js';
 import { useI18n } from '../utils/i18n.js';
 
 export function TopHeader({
-  activeTab = 'home',
   activeToolId,
-  resolvedTheme,
-  themePreference,
-  searchQuery = '',
-  onSearchChange,
-  onCycleTheme,
+  showNewFolderButton = false,
+  onNewFolderClick,
+  onOpenFileSearch,
   onOpenDownloadCenter,
   hasUpdateAvailable = false,
-  isInstalledApp = false,
   onBackHome,
   onSelectTool,
 }) {
   const { lang, isRtl, t } = useI18n();
   const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [searchExpanded, setSearchExpanded] = useState(false);
   const dropdownRef = useRef(null);
-  const searchInputRef = useRef(null);
 
   const rawActiveTool = activeToolId ? getToolById(activeToolId) : null;
   const activeTool = rawActiveTool ? getLocalizedTool(rawActiveTool, lang) : null;
 
   useEffect(() => {
     setSwitcherOpen(false);
-    if (activeToolId) {
-      setSearchExpanded(false);
-    }
   }, [activeToolId]);
-
-  // Keep search input expanded if there is an active query
-  useEffect(() => {
-    if (searchExpanded && searchInputRef.current) {
-      searchInputRef.current.focus();
-    }
-  }, [searchExpanded]);
 
   useEffect(() => {
     if (!switcherOpen) return undefined;
@@ -78,21 +60,7 @@ export function TopHeader({
     }
   })();
 
-  const ThemeIcon = resolvedTheme === 'dark' ? Sun : Moon;
-  const themeLabel =
-    resolvedTheme === 'dark' ? t('headerThemeLight') : t('headerThemeDark');
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
-
-  const showGlobalSearch = !activeTool && (activeTab === 'home' || activeTab === 'actions');
-  const searchPlaceholder =
-    activeTab === 'actions'
-      ? t('headerSearchToolsPlaceholder')
-      : t('headerSearchFilesPlaceholder');
-
-  const closeSearch = () => {
-    onSearchChange?.('');
-    setSearchExpanded(false);
-  };
 
   return (
     <header
@@ -185,56 +153,6 @@ export function TopHeader({
               <BrandLogo size="sm" compact showIcon={false} showVersion={false} />
             </div>
           </>
-        ) : searchExpanded && showGlobalSearch ? (
-          /* Expanded Sleek Inline Search Mode */
-          <div
-            data-testid="header-inline-search-bar"
-            className="w-full flex items-center gap-2 animate-tab-fade"
-          >
-            <div className="relative flex-1 min-w-0">
-              <Search
-                className={`w-4 h-4 text-[#E52521] absolute top-1/2 -translate-y-1/2 pointer-events-none ${
-                  isRtl ? 'right-3' : 'left-3'
-                }`}
-              />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => onSearchChange?.(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') closeSearch();
-                }}
-                placeholder={searchPlaceholder}
-                data-testid="header-search-input"
-                aria-label={searchPlaceholder}
-                className={`w-full h-10 ${
-                  isRtl ? 'pr-9 pl-9' : 'pl-9 pr-9'
-                } rounded-xl border border-[#E52521]/60 bg-white dark:bg-[#0D0D0F] text-sm text-[#09090B] dark:text-white placeholder:text-[#71717A] focus:outline-none focus:ring-2 focus:ring-[#E52521]/25 transition-colors`}
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => onSearchChange?.('')}
-                  aria-label={t('homeClearSearch')}
-                  className={`absolute top-1/2 -translate-y-1/2 ${
-                    isRtl ? 'left-1.5' : 'right-1.5'
-                  } w-7 h-7 rounded-lg text-[#71717A] hover:text-[#09090B] dark:hover:text-white inline-flex items-center justify-center`}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={closeSearch}
-              data-testid="header-search-close"
-              aria-label={t('close')}
-              className="px-3 h-10 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] text-xs font-bold text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-white shrink-0 whitespace-nowrap"
-            >
-              {t('cancel')}
-            </button>
-          </div>
         ) : (
           <>
             {/* Minimal Brand Logo */}
@@ -246,34 +164,29 @@ export function TopHeader({
               <BrandLogo size="sm" showIcon={false} showVersion={false} />
             </button>
 
-            {/* Opposite side compact utility icons: Search (next to Theme) + Theme + Download (Web only) */}
+            {/* Top-left slot (in RTL): Contextual "+ مجلد جديد" (My Library only) + Files-Only Search 🔍 + Download (Web only) */}
             <div className="flex items-center gap-1.5 shrink-0">
-              {showGlobalSearch && (
+              {showNewFolderButton && (
                 <button
                   type="button"
-                  onClick={() => setSearchExpanded(true)}
-                  data-testid="header-search-toggle"
-                  aria-label={t('headerSearchOpen')}
-                  title={t('headerSearchOpen')}
-                  className={`relative w-10 h-10 rounded-xl border bg-white dark:bg-[#0D0D0F] inline-flex items-center justify-center transition-colors shrink-0 ${
-                    searchQuery
-                      ? 'border-[#E52521] text-[#E52521]'
-                      : 'border-[#E5E7EB] dark:border-[#222226] text-[#09090B] dark:text-[#FFFFFF] hover:border-[#E52521]/60 hover:text-[#E52521]'
-                  }`}
+                  data-testid="folders-new-btn"
+                  onClick={() => onNewFolderClick?.()}
+                  className="h-9 px-3 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors shadow-xs"
                 >
-                  <Search className="w-4 h-4" />
+                  <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('homeFoldersNewBtn')}</span>
                 </button>
               )}
 
               <button
                 type="button"
-                onClick={onCycleTheme}
-                data-testid="header-theme-toggle"
-                aria-label={themeLabel}
-                title={themeLabel}
-                className="w-10 h-10 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] text-[#09090B] dark:text-[#FFFFFF] hover:border-[#E52521]/60 inline-flex items-center justify-center transition-colors shrink-0"
+                onClick={() => onOpenFileSearch?.()}
+                data-testid="header-search-toggle"
+                aria-label={t('headerSearchFilesPlaceholder')}
+                title={t('headerSearchFilesPlaceholder')}
+                className="w-10 h-10 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] text-[#09090B] dark:text-[#FFFFFF] hover:border-[#E52521]/60 hover:text-[#E52521] inline-flex items-center justify-center transition-colors shrink-0"
               >
-                <ThemeIcon className="w-4 h-4" />
+                <Search className="w-4 h-4" />
               </button>
 
               {!isNativePlatform && (
