@@ -10,7 +10,7 @@ export const STORAGE_KEYS = {
 };
 
 export const DEFAULT_SETTINGS = {
-  theme: 'dark', // 'dark' | 'light' | 'system'
+  theme: 'oled', // 'oled' | 'dark' | 'light' | 'system'
   language: 'ar', // 'ar' | 'en'
   defaultPaperSize: 'A4', // 'A4' | 'A3'
   defaultDirection: 'rtl', // 'rtl' | 'ltr'
@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS = {
   hapticsEnabled: true,
   defaultReaderTheme: 'normal', // 'normal' | 'smart-dark' | 'sepia'
   defaultScrollMode: 'continuous', // 'continuous' | 'single'
+  pdfRenderQuality: 'balanced', // 'balanced' | 'high'
   keepScreenAwake: false,
 };
 

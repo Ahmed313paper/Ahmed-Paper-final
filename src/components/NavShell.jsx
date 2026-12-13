@@ -100,7 +100,7 @@ export function NavShell({
                 aria-label={item.label}
                 aria-current={active ? 'page' : undefined}
                 title={item.label}
-                className={`group w-full py-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 transition-colors ${
+                className={`select-none group w-full py-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 transition-colors ${
                   active
                     ? 'bg-[#E52521]/10 text-[#E52521]'
                     : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FFFFFF] hover:bg-black/5 dark:hover:bg-white/5'
@@ -112,7 +112,7 @@ export function NavShell({
                     <span
                       data-testid="nav-settings-update-dot-desktop"
                       aria-hidden="true"
-                      className="absolute -top-0.5 -end-1 w-2 h-2 rounded-full bg-[#E52521] ring-2 ring-[#FAFAFA] dark:ring-[#000000]"
+                      className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-black animate-pulse"
                     />
                   )}
                 </span>
@@ -163,7 +163,7 @@ export function NavShell({
                   data-testid={`nav-mobile-${item.id}`}
                   aria-label={item.label}
                   aria-current={active ? 'page' : undefined}
-                  className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
+                  className={`select-none h-full min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
                     active
                       ? 'text-[#E52521]'
                       : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FFFFFF]'
@@ -175,7 +175,7 @@ export function NavShell({
                       <span
                         data-testid="nav-settings-update-dot-mobile"
                         aria-hidden="true"
-                        className="absolute -top-0.5 -end-1 w-2 h-2 rounded-full bg-[#E52521] ring-2 ring-[#FAFAFA] dark:ring-[#000000]"
+                        className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-black animate-pulse"
                       />
                     )}
                   </span>

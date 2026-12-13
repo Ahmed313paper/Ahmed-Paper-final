@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FileText,
   Star,
@@ -27,6 +28,7 @@ import {
   ShieldCheck,
   RefreshCw,
   HardDrive,
+  Maximize2,
 } from 'lucide-react';
 import { useI18n } from '../../utils/i18n.js';
 import { formatDisplayFilename, formatFileSize } from '../../utils/format.js';
@@ -108,21 +110,15 @@ const FileRowCard = React.memo(function FileRowCard({
   isFavorite = false,
   onOpenInReader,
   onToggleFavorite,
-  onRenameRequest,
-  onMoveToFolderRequest,
-  onDownloadFile,
-  onShareFile,
-  onDeleteFile,
-  onProcessInTool,
+  onOpenOptionsSheet,
 }) {
-  const { lang, isRtl, t } = useI18n();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [menuOpenUpward, setMenuOpenUpward] = useState(false);
+  const { lang, t } = useI18n();
   const [popping, setPopping] = useState(false);
   const [nativeThumbUrl, setNativeThumbUrl] = useState(null);
-  const menuRef = useRef(null);
+  const longPressTimerRef = useRef(null);
+  const longPressOriginRef = useRef(null);
+  const longPressFiredRef = useRef(false);
 
-  const isDeviceOnly = file.sourceType === 'device' || file.sourceType === 'mirva-download';
   const starred = Boolean(isFavorite || file.favorite);
   const { docType, badgeCls } = getDocTypeBadge(file);
 
@@ -143,23 +139,45 @@ const FileRowCard = React.memo(function FileRowCard({
 
   const resolvedThumbnailSrc = file.thumbnailDataUrl || nativeThumbUrl || '';
 
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const onOutside = (e) => {
-      if (menuRef.current && !menuRef.current.contains(e.target)) {
-        setMenuOpen(false);
-      }
-    };
-    const onEsc = (e) => {
-      if (e.key === 'Escape') setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onOutside);
-    document.addEventListener('keydown', onEsc);
-    return () => {
-      document.removeEventListener('mousedown', onOutside);
-      document.removeEventListener('keydown', onEsc);
-    };
-  }, [menuOpen]);
+  const clearLongPress = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  useEffect(() => clearLongPress, []);
+
+  const handleCardPointerDown = (e) => {
+    if (e.button && e.button !== 0) return;
+    if (e.target?.closest?.('button[data-no-longpress="true"]')) return;
+    longPressFiredRef.current = false;
+    longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+    clearLongPress();
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      longPressFiredRef.current = true;
+      vibrateSinglePulse().catch(() => {});
+      onOpenOptionsSheet?.(file);
+    }, 420);
+  };
+
+  const handleCardPointerMove = (e) => {
+    if (!longPressOriginRef.current || !longPressTimerRef.current) return;
+    if (
+      Math.hypot(
+        e.clientX - longPressOriginRef.current.x,
+        e.clientY - longPressOriginRef.current.y
+      ) > 14
+    ) {
+      clearLongPress();
+    }
+  };
+
+  const handleCardPointerUp = () => {
+    clearLongPress();
+  };
 
   const handleStar = (e) => {
     e.stopPropagation();
@@ -186,18 +204,34 @@ const FileRowCard = React.memo(function FileRowCard({
   return (
     <div
       data-testid={`vault-file-row-${file.id}`}
+      onPointerDown={handleCardPointerDown}
+      onPointerMove={handleCardPointerMove}
+      onPointerUp={handleCardPointerUp}
+      onPointerCancel={handleCardPointerUp}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        clearLongPress();
+        vibrateSinglePulse().catch(() => {});
+        onOpenOptionsSheet?.(file);
+      }}
       style={{
-        contentVisibility: menuOpen ? 'visible' : 'auto',
+        contentVisibility: 'auto',
         containIntrinsicSize: 'auto 88px',
       }}
       className="ui-chrome group relative flex flex-col gap-2.5 min-w-0 max-w-full rounded-2xl border border-[#E5E7EB]/90 dark:border-white/[0.07] bg-white dark:bg-[#0D0D0F] hover:border-[#DC2626]/40 dark:hover:border-white/[0.15] p-3 select-none transition-colors"
     >
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
-          onClick={() => onOpenInReader?.(file)}
+          onClick={() => {
+            if (longPressFiredRef.current) {
+              longPressFiredRef.current = false;
+              return;
+            }
+            onOpenInReader?.(file);
+          }}
           data-testid={`open-file-${file.id}`}
-          className="flex-1 min-w-0 flex items-center gap-3 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626] rounded-xl"
+          className="flex-1 min-w-0 flex items-center gap-3 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626] rounded-xl select-none"
         >
           <div className="w-11 h-14 rounded-xl border border-[#E5E7EB] dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-[#141416] overflow-hidden flex items-center justify-center shrink-0 relative">
             {resolvedThumbnailSrc ? (
@@ -272,11 +306,12 @@ const FileRowCard = React.memo(function FileRowCard({
         {/* Favorite Star Toggle */}
         <button
           type="button"
+          data-no-longpress="true"
           onClick={handleStar}
           data-testid={`fav-file-${file.id}`}
           aria-label={starred ? t('homeFavRemove') : t('homeFavAdd')}
           aria-pressed={starred}
-          className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 transition-colors ${
+          className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 transition-colors select-none ${
             starred
               ? 'text-amber-500 bg-amber-500/10'
               : 'text-[#71717A] hover:text-amber-500 hover:bg-black/5 dark:hover:bg-white/5'
@@ -289,151 +324,21 @@ const FileRowCard = React.memo(function FileRowCard({
           />
         </button>
 
-        {/* Quick ⋮ Action Menu */}
-        <div ref={menuRef} className="relative shrink-0">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!menuOpen && typeof window !== 'undefined' && menuRef.current) {
-                const rect = menuRef.current.getBoundingClientRect();
-                setMenuOpenUpward(
-                  shouldOpenMenuUpward({
-                    triggerBottom: rect.bottom,
-                    viewportHeight: window.innerHeight,
-                  })
-                );
-              }
-              setMenuOpen((prev) => !prev);
-            }}
-            data-testid={`file-menu-btn-${file.id}`}
-            aria-label={t('readerActionsTitle')}
-            aria-expanded={menuOpen}
-            aria-haspopup="menu"
-            className="w-9 h-9 rounded-xl text-[#71717A] hover:text-[#09090B] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 inline-flex items-center justify-center transition-colors"
-          >
-            <MoreVertical className="w-4 h-4" />
-          </button>
-
-          {menuOpen && (
-            <div
-              role="menu"
-              data-testid={`file-menu-${file.id}`}
-              className={`animate-tab-fade absolute ${
-                menuOpenUpward ? 'bottom-[calc(100%+4px)]' : 'top-[calc(100%+4px)]'
-              } ${
-                isRtl ? 'left-0' : 'right-0'
-              } w-52 rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#141416] shadow-2xl p-1.5 z-40`}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOpenInReader?.(file);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-              >
-                <BookOpen className="w-4 h-4 text-[#DC2626]" />
-                <span>{t('homeFileMenuOpen')}</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onShareFile?.(file);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-              >
-                <Share2 className="w-4 h-4 text-[#DC2626]" />
-                <span>{t('homeDownloadsShareBtn')}</span>
-              </button>
-
-              {!isDeviceOnly && file.sourceType !== 'linked' && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid={`file-move-folder-btn-${file.id}`}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onMoveToFolderRequest?.(file);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-                >
-                  <FolderInput className="w-4 h-4 text-[#DC2626]" />
-                  <span>{t('homeFolderMoveMenuItem')}</span>
-                </button>
-              )}
-
-              {!isDeviceOnly && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onProcessInTool?.(file);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-                >
-                  <Wrench className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
-                  <span>{t('homeFileMenuTool')}</span>
-                </button>
-              )}
-
-              {file.sourceType !== 'linked' && file.sourceType !== 'device' && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid={`file-rename-btn-${file.id}`}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onRenameRequest?.(file);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-                >
-                  <Edit3 className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
-                  <span>{t('homeFileMenuRename')}</span>
-                </button>
-              )}
-
-              {!isDeviceOnly && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onDownloadFile?.(file);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-                >
-                  <Download className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
-                  <span>{t('homeFileMenuDownload')}</span>
-                </button>
-              )}
-
-              {file.sourceType !== 'device' && (
-                <>
-                  <div className="my-1 border-t border-[#E5E7EB] dark:border-[#222226]" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid={`file-delete-btn-${file.id}`}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onDeleteFile?.(file);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#DC2626] hover:bg-[#DC2626]/10 transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>{t('homeFileMenuDelete')}</span>
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
+        {/* Enlarged 44x44 (w-11 h-11) ⋮ Options Sheet Trigger */}
+        <button
+          type="button"
+          data-no-longpress="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            vibrateSinglePulse().catch(() => {});
+            onOpenOptionsSheet?.(file);
+          }}
+          data-testid={`file-menu-btn-${file.id}`}
+          aria-label={t('readerActionsTitle')}
+          className="w-11 h-11 rounded-xl text-[#71717A] hover:text-[#09090B] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 inline-flex items-center justify-center shrink-0 transition-colors select-none"
+        >
+          <MoreVertical className="w-5 h-5" />
+        </button>
       </div>
 
       {hasPageMeta && (
@@ -460,17 +365,12 @@ function DownloadOutputCard({
   file,
   isFavorite = false,
   onOpenInReader,
-  onDownloadFile,
   onShareFile,
   onToggleFavorite,
-  onRenameRequest,
-  onMoveToFolderRequest,
-  onDeleteFile,
+  onOpenOptionsSheet,
 }) {
-  const { lang, isRtl, t } = useI18n();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const { lang, t } = useI18n();
   const [nativeThumbUrl, setNativeThumbUrl] = useState(null);
-  const menuRef = useRef(null);
   const { docType, badgeCls } = getDocTypeBadge(file);
 
   useEffect(() => {
@@ -500,26 +400,15 @@ function DownloadOutputCard({
       : null;
   const starred = Boolean(isFavorite || file.favorite);
 
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const onOutside = (e) => {
-      if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
-    };
-    const onEsc = (e) => {
-      if (e.key === 'Escape') setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onOutside);
-    document.addEventListener('keydown', onEsc);
-    return () => {
-      document.removeEventListener('mousedown', onOutside);
-      document.removeEventListener('keydown', onEsc);
-    };
-  }, [menuOpen]);
-
   return (
     <div
       data-testid={`download-output-card-${file.id}`}
-      className="ui-chrome relative rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] p-3.5 space-y-3 hover:border-[#DC2626]/50 transition-colors"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        vibrateSinglePulse().catch(() => {});
+        onOpenOptionsSheet?.(file);
+      }}
+      className="ui-chrome relative rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] p-3.5 space-y-3 hover:border-[#DC2626]/50 transition-colors select-none"
     >
       <div className="flex items-start gap-3 min-w-0">
         <button
@@ -566,7 +455,7 @@ function DownloadOutputCard({
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -575,103 +464,37 @@ function DownloadOutputCard({
             }}
             aria-label={starred ? t('homeFavRemove') : t('homeFavAdd')}
             aria-pressed={starred}
-            className={`w-8 h-8 rounded-lg inline-flex items-center justify-center transition-colors ${
+            className={`w-10 h-10 rounded-xl inline-flex items-center justify-center transition-colors ${
               starred
                 ? 'text-amber-500 bg-amber-500/10'
                 : 'text-[#71717A] hover:text-amber-500 hover:bg-black/5 dark:hover:bg-white/5'
             }`}
           >
-            <Star className={`w-3.5 h-3.5 ${starred ? 'fill-amber-500' : ''}`} />
+            <Star className={`w-4 h-4 ${starred ? 'fill-amber-500' : ''}`} />
           </button>
 
-          <div ref={menuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setMenuOpen((prev) => !prev)}
-              aria-label={t('readerActionsTitle')}
-              aria-expanded={menuOpen}
-              className="w-8 h-8 rounded-lg text-[#71717A] hover:text-[#09090B] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 inline-flex items-center justify-center transition-colors"
-            >
-              <MoreVertical className="w-4 h-4" />
-            </button>
-
-            {menuOpen && (
-              <div
-                role="menu"
-                className={`animate-tab-fade absolute top-[calc(100%+4px)] ${
-                  isRtl ? 'left-0' : 'right-0'
-                } w-48 rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#141416] shadow-2xl p-1.5 z-40`}
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onRenameRequest?.(file);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5"
-                >
-                  <Edit3 className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
-                  <span>{t('homeFileMenuRename')}</span>
-                </button>
-
-                {file.sourceType !== 'mirva-download' && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onMoveToFolderRequest?.(file);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <FolderInput className="w-3.5 h-3.5 text-[#DC2626]" />
-                    <span>{t('homeFolderMoveMenuItem')}</span>
-                  </button>
-                )}
-
-                {file.sourceType !== 'mirva-download' && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onDownloadFile?.(file);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <Download className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
-                    <span>{t('homeDownloadsSaveDeviceBtn')}</span>
-                  </button>
-                )}
-
-                <div className="my-1 border-t border-[#E5E7EB] dark:border-[#222226]" />
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onDeleteFile?.(file);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#DC2626] hover:bg-[#DC2626]/10"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{t('homeFileMenuDelete')}</span>
-                </button>
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              vibrateSinglePulse().catch(() => {});
+              onOpenOptionsSheet?.(file);
+            }}
+            data-testid={`download-menu-btn-${file.id}`}
+            aria-label={t('readerActionsTitle')}
+            className="w-11 h-11 rounded-xl text-[#71717A] hover:text-[#09090B] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 inline-flex items-center justify-center transition-colors"
+          >
+            <MoreVertical className="w-5 h-5" />
+          </button>
         </div>
       </div>
 
-      {/* Primary Action Strip: Open in Reader | Native Share | Delete */}
+      {/* Primary Action Strip: Open in Reader | Native Share */}
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => onOpenInReader?.(file)}
           data-testid={`download-open-${file.id}`}
-          className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+          className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
         >
           <BookOpen className="w-3.5 h-3.5 shrink-0" />
           <span>{t('homeDownloadsOpenBtn')}</span>
@@ -681,7 +504,7 @@ function DownloadOutputCard({
           type="button"
           onClick={() => onShareFile?.(file)}
           data-testid={`download-share-${file.id}`}
-          className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] hover:border-[#DC2626]/50 text-[#09090B] dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+          className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] hover:border-[#DC2626]/50 text-[#09090B] dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
         >
           <Share2 className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
           <span>{t('homeDownloadsShareBtn')}</span>
@@ -689,6 +512,213 @@ function DownloadOutputCard({
       </div>
     </div>
   );
+}
+
+/**
+ * Elevated z-[110] Document Options Bottom Sheet (layered cleanly above Bottom Nav Bar).
+ */
+function DocumentOptionsBottomSheet({
+  file,
+  isFavorite,
+  onClose,
+  onOpenInReader,
+  onOpenFocusMode,
+  onShareFile,
+  onToggleFavorite,
+  onMoveToFolder,
+  onRename,
+  onProcessInTool,
+  onDelete,
+}) {
+  const { lang, t } = useI18n();
+  const isEn = lang === 'en';
+  const { docType, badgeCls } = getDocTypeBadge(file);
+  const isDeviceOnly = file.sourceType === 'device' || file.sourceType === 'mirva-download';
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const sheetNode = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={file.name}
+      data-testid="doc-options-bottom-sheet"
+      onClick={onClose}
+      className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-xs p-0 sm:p-4 select-none"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="animate-sheet-up ui-chrome w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border-t sm:border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#121216] p-5 pb-[calc(24px+env(safe-area-inset-bottom))] shadow-2xl space-y-3"
+      >
+        <div className="sm:hidden w-10 h-1 rounded-full bg-[#D4D4D8] dark:bg-[#2A2A30] mx-auto -mt-1" />
+
+        {/* File Header Summary */}
+        <div className="flex items-center gap-3 pb-2 border-b border-[#E5E7EB] dark:border-[#222226]">
+          <span
+            dir="ltr"
+            className={`px-2 py-1 rounded-lg ${badgeCls} text-[10px] font-black text-white uppercase shrink-0`}
+          >
+            {docType}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-extrabold text-[#09090B] dark:text-white truncate">
+              <bdi>{stripDocExtension(file.name)}</bdi>
+            </p>
+            <p className="text-[11px] text-[#52525B] dark:text-[#A1A1AA] tabular-nums">
+              {formatFileSize(file.size)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('close')}
+            className="w-9 h-9 rounded-xl border border-[#E5E7EB] dark:border-[#222226] inline-flex items-center justify-center text-[#71717A] shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Full Action List */}
+        <div className="space-y-1">
+          <button
+            type="button"
+            data-testid="sheet-action-open"
+            onClick={() => {
+              onClose();
+              onOpenInReader?.(file);
+            }}
+            className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl flex items-center gap-3 text-sm font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+          >
+            <BookOpen className="w-4 h-4 text-[#DC2626] shrink-0" />
+            <span>{isEn ? 'Open in Reader' : 'فتح في القارئ'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="sheet-action-focus"
+            onClick={() => {
+              onClose();
+              onOpenFocusMode?.(file);
+            }}
+            className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl flex items-center gap-3 text-sm font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+          >
+            <Maximize2 className="w-4 h-4 text-[#DC2626] shrink-0" />
+            <span>{isEn ? 'Focus Mode' : 'وضع التركيز'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="sheet-action-share"
+            onClick={() => {
+              onClose();
+              onShareFile?.(file);
+            }}
+            className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl flex items-center gap-3 text-sm font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+          >
+            <Share2 className="w-4 h-4 text-[#DC2626] shrink-0" />
+            <span>{isEn ? 'Share File' : 'مشاركة الملف'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="sheet-action-favorite"
+            onClick={() => {
+              vibrateSinglePulse().catch(() => {});
+              onToggleFavorite?.(file);
+              onClose();
+            }}
+            className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl flex items-center gap-3 text-sm font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+          >
+            <Star
+              className={`w-4 h-4 shrink-0 ${
+                isFavorite ? 'text-amber-500 fill-amber-500' : 'text-[#71717A]'
+              }`}
+            />
+            <span>
+              {isFavorite
+                ? isEn
+                  ? 'Remove from Favorites'
+                  : 'إزالة من المفضلة'
+                : isEn
+                  ? 'Add to Favorites'
+                  : 'إضافة إلى المفضلة'}
+            </span>
+          </button>
+
+          {!isDeviceOnly && file.sourceType !== 'linked' && (
+            <button
+              type="button"
+              data-testid="sheet-action-move"
+              onClick={() => {
+                onClose();
+                onMoveToFolder?.(file);
+              }}
+              className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl flex items-center gap-3 text-sm font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            >
+              <FolderInput className="w-4 h-4 text-[#DC2626] shrink-0" />
+              <span>{isEn ? 'Move to Folder' : 'نقل إلى مجلد'}</span>
+            </button>
+          )}
+
+          {!isDeviceOnly && (
+            <button
+              type="button"
+              data-testid="sheet-action-tool"
+              onClick={() => {
+                onClose();
+                onProcessInTool?.(file);
+              }}
+              className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl flex items-center gap-3 text-sm font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            >
+              <Wrench className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA] shrink-0" />
+              <span>{t('homeFileMenuTool')}</span>
+            </button>
+          )}
+
+          {file.sourceType !== 'linked' && file.sourceType !== 'device' && (
+            <button
+              type="button"
+              data-testid="sheet-action-rename"
+              onClick={() => {
+                onClose();
+                onRename?.(file);
+              }}
+              className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl flex items-center gap-3 text-sm font-bold text-[#09090B] dark:text-white hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            >
+              <Edit3 className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA] shrink-0" />
+              <span>{isEn ? 'Rename' : 'إعادة تسمية'}</span>
+            </button>
+          )}
+
+          {file.sourceType !== 'device' && (
+            <>
+              <div className="my-1 border-t border-[#E5E7EB] dark:border-[#222226]" />
+              <button
+                type="button"
+                data-testid="sheet-action-delete"
+                onClick={() => {
+                  onClose();
+                  onDelete?.(file);
+                }}
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl flex items-center gap-3 text-sm font-bold text-[#DC2626] hover:bg-[#DC2626]/10 transition-colors"
+              >
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>{isEn ? 'Delete' : 'حذف'}</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== 'undefined' ? createPortal(sheetNode, document.body) : sheetNode;
 }
 
 /**
@@ -713,6 +743,7 @@ export function HomeHubView({
   deviceFolders = [],
   mirvaDownloads = [],
   deviceFavorites = {},
+  homeBackHandlerRef = null,
   onRequestStoragePermission,
   onRescanDeviceDocuments,
   onOpenDeviceFile,
@@ -749,7 +780,48 @@ export function HomeHubView({
   const [folderNameInput, setFolderNameInput] = useState('');
 
   const [movingFile, setMovingFile] = useState(null);
+  const [optionsSheetFile, setOptionsSheetFile] = useState(null);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
+
+  // Wire `mirva:nativeBack` hierarchy: Item Options Sheet -> Rename/Move/Folder Modal -> Library Folder Drill-down
+  useEffect(() => {
+    if (!homeBackHandlerRef) return undefined;
+    homeBackHandlerRef.current = () => {
+      if (optionsSheetFile) {
+        setOptionsSheetFile(null);
+        return true;
+      }
+      if (renamingFile) {
+        setRenamingFile(null);
+        return true;
+      }
+      if (movingFile) {
+        setMovingFile(null);
+        return true;
+      }
+      if (folderModalMode) {
+        setFolderModalMode(null);
+        return true;
+      }
+      if (activeCustomFolderId || activeDeviceFolderPath) {
+        setActiveCustomFolderId(null);
+        setActiveDeviceFolderPath(null);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      if (homeBackHandlerRef) homeBackHandlerRef.current = null;
+    };
+  }, [
+    homeBackHandlerRef,
+    optionsSheetFile,
+    renamingFile,
+    movingFile,
+    folderModalMode,
+    activeCustomFolderId,
+    activeDeviceFolderPath,
+  ]);
   const sortMenuRef = useRef(null);
   const importInputRef = useRef(null);
   const homeRootRef = useRef(null);
@@ -1606,12 +1678,7 @@ export function HomeHubView({
                   isFavorite={isFileFavorited(file)}
                   onOpenInReader={handleOpenAnyFile}
                   onToggleFavorite={handleToggleAnyFavorite}
-                  onRenameRequest={openRenameModal}
-                  onMoveToFolderRequest={(f) => setMovingFile(f)}
-                  onDownloadFile={onDownloadFile}
-                  onShareFile={onShareFile}
-                  onDeleteFile={onDeleteFile}
-                  onProcessInTool={onProcessFileInTool}
+                  onOpenOptionsSheet={setOptionsSheetFile}
                 />
               ))}
             </div>
@@ -1656,12 +1723,9 @@ export function HomeHubView({
                   file={file}
                   isFavorite={isFileFavorited(file)}
                   onOpenInReader={handleOpenAnyFile}
-                  onDownloadFile={onDownloadFile}
                   onShareFile={onShareFile}
                   onToggleFavorite={handleToggleAnyFavorite}
-                  onRenameRequest={openRenameModal}
-                  onMoveToFolderRequest={(f) => setMovingFile(f)}
-                  onDeleteFile={onDeleteFile}
+                  onOpenOptionsSheet={setOptionsSheetFile}
                 />
               ))}
             </div>
@@ -1783,12 +1847,7 @@ export function HomeHubView({
                       isFavorite={isFileFavorited(file)}
                       onOpenInReader={handleOpenAnyFile}
                       onToggleFavorite={handleToggleAnyFavorite}
-                      onRenameRequest={openRenameModal}
-                      onMoveToFolderRequest={(f) => setMovingFile(f)}
-                      onDownloadFile={onDownloadFile}
-                      onShareFile={onShareFile}
-                      onDeleteFile={onDeleteFile}
-                      onProcessInTool={onProcessFileInTool}
+                      onOpenOptionsSheet={setOptionsSheetFile}
                     />
                   ))}
                 </div>
@@ -2015,16 +2074,28 @@ export function HomeHubView({
                 isFavorite
                 onOpenInReader={handleOpenAnyFile}
                 onToggleFavorite={handleToggleAnyFavorite}
-                onRenameRequest={openRenameModal}
-                onMoveToFolderRequest={(f) => setMovingFile(f)}
-                onDownloadFile={onDownloadFile}
-                onShareFile={onShareFile}
-                onDeleteFile={onDeleteFile}
-                onProcessInTool={onProcessFileInTool}
+                onOpenOptionsSheet={setOptionsSheetFile}
               />
             ))}
           </div>
         )
+      )}
+
+      {/* Elevated z-[110] Document Options Bottom Sheet */}
+      {optionsSheetFile && (
+        <DocumentOptionsBottomSheet
+          file={optionsSheetFile}
+          isFavorite={isFileFavorited(optionsSheetFile)}
+          onClose={() => setOptionsSheetFile(null)}
+          onOpenInReader={handleOpenAnyFile}
+          onOpenFocusMode={handleOpenAnyFile}
+          onShareFile={onShareFile}
+          onToggleFavorite={handleToggleAnyFavorite}
+          onMoveToFolder={(f) => setMovingFile(f)}
+          onRename={openRenameModal}
+          onProcessInTool={onProcessFileInTool}
+          onDelete={onDeleteFile}
+        />
       )}
 
       {/* Clean Rename File Modal */}

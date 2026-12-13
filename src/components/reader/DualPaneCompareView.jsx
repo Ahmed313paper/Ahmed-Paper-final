@@ -552,8 +552,7 @@ export function DualPaneCompareView({
     >
       {/* TOP COMPARE CONTROLS BAR */}
       <header
-        style={{ paddingTop: 'var(--ap-safe-top-pad)' }}
-        className={`flex-none sticky top-0 z-[100] isolate pointer-events-auto box-border h-auto min-h-[52px] pb-2 px-3 border-b flex items-center justify-between gap-2 ${
+        className={`select-none flex-none sticky top-0 z-[100] isolate pointer-events-auto box-border h-auto min-h-[52px] pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-2 px-3 border-b flex items-center justify-between gap-2 ${
           isDark
             ? 'bg-[#0B0B0D] border-white/10 text-white'
             : 'bg-[#FFFFFF] border-slate-200 text-slate-900'

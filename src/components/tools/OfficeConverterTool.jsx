@@ -377,7 +377,7 @@ export function OfficeConverterTool({
       {/* Sub-Tabs */}
       <div
         role="tablist"
-        className="inline-flex items-center gap-1.5 p-1.5 rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] max-w-full overflow-x-auto"
+        className="select-none inline-flex items-center gap-2.5 px-4 py-1.5 rounded-2xl border border-[#E5E7EB] dark:border-[#222226] bg-white dark:bg-[#0D0D0F] max-w-full overflow-x-auto no-scrollbar"
       >
         {TABS.map((tab) => {
           const Icon = tab.icon;

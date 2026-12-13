@@ -11,6 +11,7 @@ import { UpdateBanner } from './components/UpdateBanner.jsx';
 import { GlobalDropModal } from './components/GlobalDropModal.jsx';
 import { SheetPreviewModal } from './components/SheetPreviewModal.jsx';
 import { LaserPullToRefresh } from './components/LaserPullToRefresh.jsx';
+import { SmartRightScrollbar } from './components/SmartRightScrollbar.jsx';
 import { HomeHubView } from './components/views/HomeHubView.jsx';
 import { ActionsHubView } from './components/views/ActionsHubView.jsx';
 import { AccountSettingsView } from './components/views/AccountSettingsView.jsx';
@@ -24,6 +25,10 @@ import {
 } from './utils/fileSecurityValidator.js';
 import { clearTemporaryCache } from './utils/storageBreakdown.js';
 import { LanguageContext, createTranslator } from './utils/i18n.js';
+import {
+  checkForAhmedPaperUpdate,
+  getCachedUpdateInfo,
+} from './utils/appUpdater.ts';
 import {
   LATEST_ANDROID_APK_URL,
   LOCAL_APP_VERSION,
@@ -242,7 +247,9 @@ export default function App() {
       ? getSystemPrefersDark()
         ? 'dark'
         : 'light'
-      : settings.theme
+      : settings.theme === 'oled'
+        ? 'dark'
+        : settings.theme
   );
 
   // Tool pins (Actions tab) & operation history (Account -> History)
@@ -313,8 +320,10 @@ export default function App() {
     }
   }, [isSecretGameOpen]);
 
-  // V2.9 Navigation Back-Stack Refs (System Edge-Back + Capacitor Hardware Back)
+  // V2.9 / V4.0 Navigation Back-Stack Refs (System Edge-Back + Capacitor mirva:nativeBack)
   const readerBackHandlerRef = useRef(null);
+  const homeBackHandlerRef = useRef(null);
+  const settingsBackHandlerRef = useRef(null);
   const lastHomeBackAtRef = useRef(0);
   const navStateRef = useRef({});
   const mainScrollRef = useRef(null);
@@ -327,8 +336,9 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  // Auto-Update version info & PWA install prompt
+  // Auto-Update version info & SnapTube-style Ahmed313paper/project smart updater
   const [versionInfo, setVersionInfo] = useState(null);
+  const [nativeUpdateInfo, setNativeUpdateInfo] = useState(() => getCachedUpdateInfo());
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState(
     () => (typeof window !== 'undefined' ? window.__apDeferredInstallPrompt || null : null)
@@ -480,20 +490,36 @@ export default function App() {
     document.title = i18nValue.t('appTitle');
   }, [lang, isRtl, i18nValue]);
 
-  // Sync theme preference ('dark' | 'light' | 'system')
+  // Sync theme preference ('oled' | 'dark' | 'light' | 'system') — MIRVA 3-Theme Support
   useEffect(() => {
     const applyTheme = (mode) => {
-      const effective = mode === 'system' ? (getSystemPrefersDark() ? 'dark' : 'light') : mode;
-      setResolvedTheme(effective);
+      const normalized =
+        mode === 'system'
+          ? getSystemPrefersDark()
+            ? 'dark'
+            : 'light'
+          : mode === 'oled' || mode === 'dark' || mode === 'light'
+            ? mode
+            : 'oled';
+      const isDarkLike = normalized === 'oled' || normalized === 'dark';
+      setResolvedTheme(isDarkLike ? 'dark' : 'light');
       const root = document.documentElement;
-      if (effective === 'dark') {
+      if (isDarkLike) {
         root.classList.add('dark');
       } else {
         root.classList.remove('dark');
       }
+      if (normalized === 'oled') {
+        root.classList.add('theme-oled');
+      } else {
+        root.classList.remove('theme-oled');
+      }
       const metaTheme = document.querySelector('meta[name="theme-color"]');
       if (metaTheme) {
-        metaTheme.setAttribute('content', effective === 'dark' ? '#000000' : '#FAFAFA');
+        metaTheme.setAttribute(
+          'content',
+          normalized === 'oled' ? '#000000' : normalized === 'dark' ? '#0E1015' : '#FAFAFA'
+        );
       }
     };
 
@@ -505,6 +531,52 @@ export default function App() {
     mq.addEventListener?.('change', listener);
     return () => mq.removeEventListener?.('change', listener);
   }, [settings.theme]);
+
+  // SnapTube-style silent background update check (~2s after startup) against Ahmed313paper/project
+  const handleCheckSmartUpdates = useCallback(
+    async ({ showToast = false } = {}) => {
+      setIsCheckingUpdates(true);
+      try {
+        const res = await checkForAhmedPaperUpdate();
+        setNativeUpdateInfo(res);
+        if (showToast) {
+          if (res.hasUpdate) {
+            notify(
+              lang === 'en'
+                ? `Update v${res.latestVersion} is available!`
+                : `تحديث جديد v${res.latestVersion} متاح الآن!`,
+              'success'
+            );
+          } else if (res.status === 'offline') {
+            notify(
+              lang === 'en' ? 'Offline — unable to check updates.' : 'لا يوجد اتصال بالإنترنت لفحص التحديثات.',
+              'info'
+            );
+          } else {
+            notify(
+              lang === 'en'
+                ? `Ahmed's Paper v${res.currentVersion} is up to date.`
+                : `أنت تستخدم أحدث إصدار (v${res.currentVersion}).`,
+              'info'
+            );
+          }
+        }
+        return res;
+      } finally {
+        setIsCheckingUpdates(false);
+      }
+    },
+    [lang, notify]
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      checkForAhmedPaperUpdate()
+        .then((res) => setNativeUpdateInfo(res))
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Capture PWA beforeinstallprompt globally
   useEffect(() => {
@@ -750,10 +822,10 @@ export default function App() {
   }, [activeToolId, activeReaderTabId, activeTab]);
 
   const handleCycleTheme = useCallback(() => {
-    handleUpdateSettings({
-      theme: resolvedTheme === 'dark' ? 'light' : 'dark',
-    });
-  }, [resolvedTheme, handleUpdateSettings]);
+    const nextTheme =
+      settings.theme === 'oled' ? 'dark' : settings.theme === 'dark' ? 'light' : 'oled';
+    handleUpdateSettings({ theme: nextTheme });
+  }, [settings.theme, handleUpdateSettings]);
 
   // ============================================================
   // V2.6 FILE VAULT & FOCUS PDF READER HANDLERS
@@ -2692,7 +2764,16 @@ export default function App() {
         return 'handled';
       }
 
-      // Priority 1: Top-level app modals/sheets & Dual-Pane Compare
+      // Priority 1: Home z-[110] Document Options Bottom Sheet / Rename / Move / Folder modals & drill-down
+      if (!s.activeReaderTabId && !s.activeToolId && s.activeTab === 'home') {
+        const handledHomeOverlay = homeBackHandlerRef.current?.();
+        if (handledHomeOverlay) {
+          if (fromPopState) ensureTrapState();
+          return 'handled';
+        }
+      }
+
+      // Priority 2: Top-level app modals/sheets & Dual-Pane Compare
       const hasOpenModal = Boolean(
         s.droppedFile ||
           s.sheetPreviewOpen ||
@@ -2710,10 +2791,19 @@ export default function App() {
         return 'handled';
       }
 
-      // Priority 2: Inside Focus Reader — delegate overlays & Edit->Read first
+      // Priority 3: Inside Focus Reader — delegate overlays & Edit->Read first
       if (s.activeReaderTabId) {
         const handledInsideReader = readerBackHandlerRef.current?.();
         if (handledInsideReader) {
+          if (fromPopState) ensureTrapState();
+          return 'handled';
+        }
+      }
+
+      // Priority 4: Settings QR Modal / Sub-Pages -> return cleanly to Settings Root
+      if (!s.activeReaderTabId && !s.activeToolId && s.activeTab === 'account') {
+        const handledSettingsSub = settingsBackHandlerRef.current?.();
+        if (handledSettingsSub) {
           if (fromPopState) ensureTrapState();
           return 'handled';
         }
@@ -2801,7 +2891,7 @@ export default function App() {
             activeTab={activeTab}
             activeToolId={activeToolId}
             hideMobileBar={Boolean(activeToolId || activeReaderTabId || compareModeState.open)}
-            hasUpdateAvailable={Boolean(remoteUpdate)}
+            hasUpdateAvailable={Boolean(remoteUpdate || nativeUpdateInfo?.hasUpdate)}
             onSelectTab={handleSelectTab}
             onOpenQuickAction={() => setQuickActionOpen(true)}
             onOpenScanner={() => handleOpenTool('smart-scanner')}
@@ -2834,6 +2924,17 @@ export default function App() {
               enabled={ptrEnabled}
               onRefresh={handleSoftSync}
               scrollContainerRef={mainScrollRef}
+            />
+
+            {/* SmartRightScrollbar strictly bounded below header & above bottom nav on Home document lists only */}
+            <SmartRightScrollbar
+              scrollContainerRef={mainScrollRef}
+              visible={
+                activeTab === 'home' &&
+                !activeToolId &&
+                !activeReaderTabId &&
+                !compareModeState.open
+              }
             />
 
             <main
@@ -2989,6 +3090,7 @@ export default function App() {
                       deviceFolders={deviceFolders}
                       mirvaDownloads={mirvaDownloads}
                       deviceFavorites={deviceFavorites}
+                      homeBackHandlerRef={homeBackHandlerRef}
                       onRequestStoragePermission={handleRequestStoragePermission}
                       onRescanDeviceDocuments={() => refreshNativeDeviceLibrary()}
                       onOpenDeviceFile={handleOpenNativeDeviceFile}
@@ -3035,13 +3137,19 @@ export default function App() {
                         history={history}
                         customFonts={customFonts}
                         isInstalledApp={isInstalledApp}
-                        hasUpdateAvailable={Boolean(remoteUpdate)}
+                        hasUpdateAvailable={Boolean(remoteUpdate || nativeUpdateInfo?.hasUpdate)}
+                        updateInfo={nativeUpdateInfo}
                         isCheckingUpdates={isCheckingUpdates}
-                        onCheckUpdates={() => handleSoftSync({ showFeedbackToast: true })}
+                        storagePermissionGranted={storagePermissionGranted}
+                        isScanningDevice={isScanningDevice}
+                        backHandlerRef={settingsBackHandlerRef}
+                        onCheckUpdates={() => handleCheckSmartUpdates({ showToast: true })}
                         onOpenDownloadCenter={() => {
                           setDownloadCenterOpen(true);
                           handleSoftSync({ showFeedbackToast: false });
                         }}
+                        onRequestStoragePermission={handleRequestStoragePermission}
+                        onRescanDeviceDocuments={() => refreshNativeDeviceLibrary()}
                         onUpdateSettings={handleUpdateSettings}
                         onDeleteFile={handleDeleteFile}
                         onClearTempCache={handleClearTempCache}

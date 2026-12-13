@@ -31,6 +31,11 @@ import { computeHeaderMetrics, renderCalligraphicHeaderPng } from '../../utils/b
 import { downloadBytesDirect, yieldToMain } from '../../utils/format.js';
 import { applyAutoSuffix } from '../../utils/storage.js';
 import { useSaveGeneratedDocument } from '../../utils/pipelineContext.js';
+import {
+  captureScannerPhoto,
+  fetchNativeDocumentAsFile,
+  isNativeAndroid,
+} from '../../utils/ahmedPaperNative.ts';
 
 const DEFAULT_CORNERS = [
   { x: 0.06, y: 0.06 }, // TL
@@ -390,6 +395,32 @@ export function SmartScannerTool({
   const handleCancelImport = () => {
     importRunIdRef.current += 1;
     setIsImportingImages(false);
+  };
+
+  const handleCaptureCamera = async () => {
+    if (!isNativeAndroid()) {
+      cameraInputRef.current?.click();
+      return;
+    }
+    try {
+      const res = await captureScannerPhoto();
+      if (!res || res.cancelled || !res.captured || !res.webUrl) return;
+      const photoFile = await fetchNativeDocumentAsFile(
+        res.webUrl,
+        res.name || `scan_${Date.now()}.jpg`,
+        'image/jpeg'
+      );
+      if (photoFile) {
+        await handleFilesSelected([photoFile]);
+      }
+    } catch {
+      onNotify?.(
+        isEn
+          ? 'Camera permission is required to scan documents. You can also import from Gallery.'
+          : 'مطلوب صلاحية الكاميرا لمسح المستندات. يمكنك أيضاً الاستيراد من المعرض.',
+        'error'
+      );
+    }
   };
 
   const handleFilesSelected = async (fileList) => {
@@ -800,9 +831,9 @@ export function SmartScannerTool({
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
-              onClick={() => cameraInputRef.current?.click()}
+              onClick={handleCaptureCamera}
               data-testid="scanner-open-camera-btn"
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#E52521] hover:bg-[#C81E1A] text-white text-sm font-extrabold transition-colors"
+              className="select-none inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#E52521] hover:bg-[#C81E1A] text-white text-sm font-extrabold transition-colors"
             >
               <Camera className="w-4 h-4" />
               <span>{t('scannerCaptureCamera')}</span>
@@ -993,7 +1024,7 @@ export function SmartScannerTool({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => cameraInputRef.current?.click()}
+                    onClick={handleCaptureCamera}
                     aria-label={t('scannerCaptureCamera')}
                     className="p-2 rounded-lg bg-[#E52521]/10 text-[#E52521] hover:bg-[#E52521] hover:text-white transition-colors"
                   >

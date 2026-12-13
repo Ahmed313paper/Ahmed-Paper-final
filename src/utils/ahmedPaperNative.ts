@@ -96,6 +96,21 @@ export interface NativePdfThumbnailResult {
   cached?: boolean;
 }
 
+export interface CaptureScannerPhotoResult {
+  captured: boolean;
+  cancelled?: boolean;
+  path?: string;
+  webUrl?: string;
+  name?: string;
+  size?: number;
+}
+
+export interface ApkDownloadProgressEvent {
+  downloadedBytes: number;
+  totalBytes: number;
+  progress: number;
+}
+
 interface AhmedPaperNativePlugin {
   getLaunchIntentDocument(): Promise<NativeIncomingDocument>;
   checkStoragePermission(): Promise<StoragePermissionResult>;
@@ -128,6 +143,8 @@ interface AhmedPaperNativePlugin {
     path: string;
     width?: number;
   }): Promise<NativePdfThumbnailResult>;
+  captureScannerPhoto(): Promise<CaptureScannerPhotoResult>;
+  clearThumbnailCache(): Promise<{ cleared: boolean; deletedCount: number }>;
   exitApp(): Promise<{ exited: boolean }>;
   addListener(
     eventName: 'mirva:incomingDocument',
@@ -504,6 +521,59 @@ export async function downloadAndInstallApk(url: string, version?: string) {
     return await AhmedPaperNative.downloadAndInstallApk({ url, version });
   } catch {
     return null;
+  }
+}
+
+/**
+ * Subscribes to live APK download progress events (0% -> 100%) emitted by AhmedPaperPlugin.kt.
+ */
+export function onApkDownloadProgress(
+  handler: (event: ApkDownloadProgressEvent) => void
+): () => void {
+  if (!isNativeAndroid() || typeof handler !== 'function') {
+    return () => {};
+  }
+  let disposed = false;
+  let handle: PluginListenerHandle | null = null;
+  AhmedPaperNative.addListener('apkDownloadProgress', (evt) => {
+    if (!disposed) handler(evt);
+  })
+    .then((h) => {
+      if (disposed) h.remove().catch(() => {});
+      else handle = h;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    handle?.remove().catch(() => {});
+  };
+}
+
+/**
+ * Launches Android's native camera intent (MediaStore.ACTION_IMAGE_CAPTURE) with runtime
+ * CAMERA permission check for the Smart Scanner.
+ */
+export async function captureScannerPhoto(): Promise<CaptureScannerPhotoResult | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await AhmedPaperNative.captureScannerPhoto();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clears cached native PDF WebP cover thumbnails on device and in JS memory.
+ */
+export async function clearNativeThumbnailCache(): Promise<{ cleared: boolean; deletedCount: number }> {
+  nativeThumbnailUrlCache.clear();
+  if (!isNativeAndroid()) {
+    return { cleared: true, deletedCount: 0 };
+  }
+  try {
+    return await AhmedPaperNative.clearThumbnailCache();
+  } catch {
+    return { cleared: false, deletedCount: 0 };
   }
 }
 

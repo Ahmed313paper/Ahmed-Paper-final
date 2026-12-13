@@ -1,6 +1,7 @@
 package com.mirva.ahmedpaper
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,10 +18,12 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.webkit.MimeTypeMap
+import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.getcapacitor.Bridge
@@ -29,6 +32,7 @@ import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
@@ -65,6 +69,12 @@ import kotlin.math.roundToInt
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             ]
+        ),
+        Permission(
+            alias = "camera",
+            strings = [
+                Manifest.permission.CAMERA
+            ]
         )
     ]
 )
@@ -72,6 +82,8 @@ class AhmedPaperPlugin : Plugin() {
 
     private val ioExecutor: ExecutorService = Executors.newCachedThreadPool()
     private val lastVibrateElapsedMs = AtomicLong(0L)
+    @Volatile
+    private var pendingCameraOutputFile: File? = null
 
     data class PendingIntentItem(
         val docId: String,
@@ -955,6 +967,113 @@ class AhmedPaperPlugin : Plugin() {
                 })
             } catch (e: Exception) {
                 call.reject("PdfRenderer thumbnail failed: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Checks/requests CAMERA permission at runtime and launches Android's native camera intent
+     * (MediaStore.ACTION_IMAGE_CAPTURE writing to a FileProvider URI in cacheDir/scanner/),
+     * returning { captured, path, webUrl, name, size } on completion.
+     */
+    @PluginMethod
+    fun captureScannerPhoto(call: PluginCall) {
+        val hasCamera = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCamera) {
+            requestPermissionForAlias("camera", call, "cameraPermissionCallback")
+            return
+        }
+        launchCameraCaptureIntent(call)
+    }
+
+    @PermissionCallback
+    private fun cameraPermissionCallback(call: PluginCall) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            call.reject("Camera permission denied")
+            return
+        }
+        launchCameraCaptureIntent(call)
+    }
+
+    private fun launchCameraCaptureIntent(call: PluginCall) {
+        try {
+            val scannerDir = File(context.cacheDir, "scanner").apply { mkdirs() }
+            val photoFile = File(scannerDir, "scan_${System.currentTimeMillis()}.jpg")
+            pendingCameraOutputFile = photoFile
+
+            val authority = "${context.packageName}.fileprovider"
+            val outputUri = FileProvider.getUriForFile(context, authority, photoFile)
+
+            val cameraIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, outputUri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivityForResult(call, cameraIntent, "cameraCaptureCallback")
+        } catch (e: Exception) {
+            pendingCameraOutputFile = null
+            call.reject("Failed to launch native camera: ${e.message}", e)
+        }
+    }
+
+    @ActivityCallback
+    private fun cameraCaptureCallback(call: PluginCall?, result: ActivityResult) {
+        val file = pendingCameraOutputFile
+        pendingCameraOutputFile = null
+        if (call == null) return
+
+        if (result.resultCode == Activity.RESULT_OK && file != null && file.exists() && file.length() > 0L) {
+            call.resolve(JSObject().apply {
+                put("captured", true)
+                put("cancelled", false)
+                put("path", file.absolutePath)
+                put("webUrl", toCapacitorWebUrl(file))
+                put("name", file.name)
+                put("size", file.length())
+            })
+        } else {
+            try {
+                if (file != null && file.exists() && file.length() == 0L) {
+                    file.delete()
+                }
+            } catch (_: Exception) {
+                // ignore
+            }
+            call.resolve(JSObject().apply {
+                put("captured", false)
+                put("cancelled", true)
+            })
+        }
+    }
+
+    /**
+     * Clears cached PDF WebP cover thumbnails under cacheDir/thumbnails/.
+     */
+    @PluginMethod
+    fun clearThumbnailCache(call: PluginCall) {
+        ioExecutor.execute {
+            try {
+                val thumbsDir = File(context.cacheDir, "thumbnails")
+                var deletedCount = 0
+                if (thumbsDir.exists() && thumbsDir.isDirectory) {
+                    thumbsDir.listFiles()?.forEach { f ->
+                        if (f.isFile && f.delete()) {
+                            deletedCount++
+                        }
+                    }
+                }
+                call.resolve(JSObject().apply {
+                    put("cleared", true)
+                    put("deletedCount", deletedCount)
+                })
+            } catch (e: Exception) {
+                call.reject("Failed to clear thumbnail cache: ${e.message}", e)
             }
         }
     }

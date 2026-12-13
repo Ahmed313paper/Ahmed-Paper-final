@@ -89,8 +89,7 @@ export function TopHeader({
 
   return (
     <header
-      style={{ paddingTop: 'var(--ap-safe-top-pad)' }}
-      className="ap-top-header shrink-0 relative z-20 isolate pointer-events-auto box-border h-auto min-h-14 pb-2 bg-[#FFFFFF] dark:bg-[#0B0B0D] border-b border-[#E5E7EB] dark:border-[#222226] transition-colors"
+      className="ap-top-header select-none shrink-0 relative z-20 isolate pointer-events-auto box-border h-auto min-h-14 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-2 bg-[#FFFFFF] dark:bg-[#0B0B0D] border-b border-[#E5E7EB] dark:border-[#222226] transition-colors"
     >
       <div className="ap-top-header-inner min-h-10 max-w-6xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-2">
         {activeTool ? (

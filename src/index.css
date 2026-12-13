@@ -67,14 +67,34 @@
 
   html.dark {
     color-scheme: dark;
-    --bg-canvas: #070709;
-    --bg-surface: #0D0D0F;
-    --bg-surface-hover: #18181D;
-    --bg-elevated: #16161A;
-    --border-subtle: rgba(255, 255, 255, 0.11);
+    --bg-canvas: #0E1015;
+    --bg-surface: #151821;
+    --bg-surface-hover: #1D212D;
+    --bg-elevated: #1A1E28;
+    --border-subtle: rgba(255, 255, 255, 0.12);
     --text-primary: #F8FAFC;
     --text-secondary: #9CA3AF;
     --text-muted: #71717A;
+  }
+
+  html.dark:not(.theme-oled) .ap-app-shell {
+    background-color: #0E1015;
+  }
+
+  html.dark.theme-oled {
+    color-scheme: dark;
+    --bg-canvas: #000000;
+    --bg-surface: #0A0A0C;
+    --bg-surface-hover: #141418;
+    --bg-elevated: #111114;
+    --border-subtle: rgba(255, 255, 255, 0.1);
+    --text-primary: #FFFFFF;
+    --text-secondary: #A1A1AA;
+    --text-muted: #71717A;
+  }
+
+  html.dark.theme-oled .ap-app-shell {
+    background-color: #000000 !important;
   }
 
   html,

@@ -1,6 +1,6 @@
-export const LOCAL_APP_VERSION = '3.2.0';
+export const LOCAL_APP_VERSION = '4.0.0';
 export const APP_SEMVER = LOCAL_APP_VERSION;
-export const APP_VERSION_BADGE = 'V3.2';
+export const APP_VERSION_BADGE = 'V4.0';
 export const APP_PUBLIC_URL = 'https://ahmed-paper.vercel.app';
 export const REMOTE_VERSION_ENDPOINT = `${APP_PUBLIC_URL}/version.json`;
 export const GITHUB_LATEST_RELEASE_URL =

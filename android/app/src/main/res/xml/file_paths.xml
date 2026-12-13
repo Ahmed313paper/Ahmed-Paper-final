@@ -3,6 +3,7 @@
     <external-path name="external_storage_root" path="." />
     <external-path name="mirva_ahmeds_paper" path="Download/MIRVA/AhmedsPaper/" />
     <cache-path name="mirva_updates" path="updates/" />
+    <cache-path name="mirva_scanner" path="scanner/" />
     <cache-path name="app_cache" path="." />
     <files-path name="app_files" path="." />
 </paths>
