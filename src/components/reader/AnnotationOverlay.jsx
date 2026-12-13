@@ -35,6 +35,7 @@ import {
   snapAngleEndpoint,
   snapProportionalBox,
   snapRotationDegrees,
+  transferAnnotationToPage,
 } from '../../utils/annotationEngine.js';
 import { formatArabicRelativeTime } from '../../utils/storage.js';
 import { useI18n } from '../../utils/i18n.js';
@@ -99,6 +100,7 @@ export default function AnnotationOverlay({
   onFlattenAnnotation,
   onInspectMarkupNote,
   onConsumedAutoEdit,
+  onDraggingStateChange,
 }) {
   const { lang, t } = useI18n();
   const overlayRef = useRef(null);
@@ -114,6 +116,8 @@ export default function AnnotationOverlay({
   const [erasingId, setErasingId] = useState(null);
   const [liveTransform, setLiveTransform] = useState(null); // { id, item }
   const [activeGuides, setActiveGuides] = useState(null);
+  const [crossPageDrag, setCrossPageDrag] = useState(null); // { itemId, targetPage, dxPx, dyPx, targetRect, centerClientX, centerClientY }
+  const crossPageDragRef = useRef(null);
   const [liveRotationBadge, setLiveRotationBadge] = useState(null); // number | null
   const [editingTextId, setEditingTextId] = useState(null);
   const [editingTextDraft, setEditingTextDraft] = useState('');
@@ -171,6 +175,37 @@ export default function AnnotationOverlay({
       x: clamp01((clientX - rect.left) / rect.width),
       y: clamp01((clientY - rect.top) / rect.height),
     };
+  };
+
+  const getUnclampedNormPoint = (clientX, clientY) => {
+    const rect = overlayRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height) return { x: 0.5, y: 0.5, rect: null };
+    return {
+      x: (clientX - rect.left) / rect.width,
+      y: (clientY - rect.top) / rect.height,
+      rect,
+    };
+  };
+
+  const hitTestTargetPageAtClientPoint = (clientX, clientY) => {
+    if (typeof document === 'undefined') return null;
+    const pageNodes = document.querySelectorAll('[data-page-number]');
+    for (const node of pageNodes) {
+      const pNum = Number(node.getAttribute('data-page-number'));
+      if (!Number.isFinite(pNum) || pNum < 1) continue;
+      const r = node.getBoundingClientRect();
+      if (
+        r.width > 0 &&
+        r.height > 0 &&
+        clientX >= r.left - 24 &&
+        clientX <= r.right + 24 &&
+        clientY >= r.top &&
+        clientY <= r.bottom
+      ) {
+        return { targetPage: pNum, rect: r };
+      }
+    }
+    return null;
   };
 
   const isDrawOrEraseTool = editMode && (activeTool === 'pen' || activeTool === 'eraser');
@@ -468,11 +503,24 @@ export default function AnnotationOverlay({
     e.stopPropagation();
     overlayRef.current?.setPointerCapture?.(e.pointerId);
     const startPt = getNormPoint(e.clientX, e.clientY);
+    const startBounds = getAnnotationBounds(item);
+    const overlayRect = overlayRef.current?.getBoundingClientRect();
+    const initCenterNormX = startBounds
+      ? startBounds.x + startBounds.width / 2
+      : item.xNorm ?? item.x ?? startPt.x;
+    const initCenterNormY = startBounds
+      ? startBounds.y + startBounds.height / 2
+      : item.yNorm ?? item.y ?? startPt.y;
+    onDraggingStateChange?.(true);
     dragSessionRef.current = {
       mode: 'move',
       pointerId: e.pointerId,
       item,
       startPt,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      initCenterOffsetX: overlayRect ? initCenterNormX * overlayRect.width : 0,
+      initCenterOffsetY: overlayRect ? initCenterNormY * overlayRect.height : 0,
       latestItem: item,
       moved: false,
       cachedSiblings: isBoxBasedObject(item) ? collectSiblingBoxes(item.id) : [],
@@ -618,9 +666,50 @@ export default function AnnotationOverlay({
     }
 
     if (session.mode === 'move') {
+      const rawPt = getUnclampedNormPoint(e.clientX, e.clientY);
+      const rawDx = rawPt.x - session.startPt.x;
+      const rawDy = rawPt.y - session.startPt.y;
+      if (Math.hypot(rawDx, rawDy) > 0.003) session.moved = true;
+
+      // Cross-page hit-test using dragged element's center against rendered [data-page-number] containers
+      const overlayRect = rawPt.rect;
+      const deltaClientX = e.clientX - (session.startClientX ?? e.clientX);
+      const deltaClientY = e.clientY - (session.startClientY ?? e.clientY);
+      const elemCenterClientX = overlayRect
+        ? overlayRect.left + (session.initCenterOffsetX ?? 0) + deltaClientX
+        : e.clientX;
+      const elemCenterClientY = overlayRect
+        ? overlayRect.top + (session.initCenterOffsetY ?? 0) + deltaClientY
+        : e.clientY;
+
+      const hitTarget = hitTestTargetPageAtClientPoint(elemCenterClientX, elemCenterClientY);
+      if (hitTarget && hitTarget.targetPage !== pageNumber) {
+        const scaleX = overlayRect && overlayRect.width > 0 ? width / overlayRect.width : 1;
+        const scaleY = overlayRect && overlayRect.height > 0 ? height / overlayRect.height : 1;
+        const nextCross = {
+          itemId: session.item.id,
+          targetPage: hitTarget.targetPage,
+          dxPx: deltaClientX * scaleX,
+          dyPx: deltaClientY * scaleY,
+          targetRect: hitTarget.rect,
+          centerClientX: elemCenterClientX,
+          centerClientY: elemCenterClientY,
+        };
+        crossPageDragRef.current = nextCross;
+        setCrossPageDrag(nextCross);
+        setActiveGuides([]);
+        session.latestItem = session.item;
+        setLiveTransform({ id: session.item.id, item: session.item });
+        return;
+      }
+
+      if (crossPageDragRef.current) {
+        crossPageDragRef.current = null;
+        setCrossPageDrag(null);
+      }
+
       const dx = pt.x - session.startPt.x;
       const dy = pt.y - session.startPt.y;
-      if (Math.hypot(dx, dy) > 0.003) session.moved = true;
       let nextItem = moveAnnotationByDelta(session.item, dx, dy);
 
       if (isBoxBasedObject(nextItem)) {
@@ -850,6 +939,45 @@ export default function AnnotationOverlay({
         onSelectAnnotation?.(normalizedShape.id);
       }
       return;
+    }
+
+    if (session.mode === 'move' && crossPageDragRef.current) {
+      const cross = crossPageDragRef.current;
+      crossPageDragRef.current = null;
+      setCrossPageDrag(null);
+      onDraggingStateChange?.(false);
+      setLiveTransform(null);
+      const tRect = cross.targetRect;
+      const localCx =
+        tRect && tRect.width > 0
+          ? clamp01((cross.centerClientX - tRect.left) / tRect.width)
+          : 0.5;
+      const localCy =
+        tRect && tRect.height > 0
+          ? clamp01((cross.centerClientY - tRect.top) / tRect.height)
+          : 0.5;
+      const transferred = transferAnnotationToPage(
+        session.item,
+        cross.targetPage,
+        localCx,
+        localCy
+      );
+      if (transferred) {
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          // ignore
+        }
+        onUpdateAnnotation?.(transferred);
+        onSelectAnnotation?.(transferred.id);
+      }
+      return;
+    }
+
+    onDraggingStateChange?.(false);
+    if (crossPageDragRef.current) {
+      crossPageDragRef.current = null;
+      setCrossPageDrag(null);
     }
 
     if (
@@ -1162,6 +1290,7 @@ export default function AnnotationOverlay({
           const isMarker = stroke.mode === 'marker';
           const isErasing = erasingId === stroke.id;
           const isSel = editMode && selectedId === stroke.id;
+          const isCrossStroke = crossPageDrag && crossPageDrag.itemId === stroke.id;
 
           return (
             <path
@@ -1169,13 +1298,19 @@ export default function AnnotationOverlay({
               data-testid={`annotation-stroke-${stroke.id}`}
               d={d}
               fill="none"
-              stroke={isErasing ? '#E52521' : resolveAnnotationHex(stroke.color, '#E11D48')}
-              strokeWidth={isSel ? strokePx + 1.5 : strokePx}
+              stroke={isErasing || isCrossStroke ? '#DC2626' : resolveAnnotationHex(stroke.color, '#E11D48')}
+              strokeWidth={isCrossStroke ? strokePx + 2.5 : isSel ? strokePx + 1.5 : strokePx}
               strokeLinecap="round"
               strokeLinejoin="round"
               strokeOpacity={isErasing ? 0.35 : Number(stroke.opacity) || (isMarker ? 0.36 : 0.95)}
+              transform={
+                isCrossStroke
+                  ? `translate(${crossPageDrag.dxPx.toFixed(1)}, ${crossPageDrag.dyPx.toFixed(1)})`
+                  : undefined
+              }
               style={{
-                mixBlendMode: isMarker && !isOledTone ? 'multiply' : 'normal',
+                mixBlendMode: isMarker && !isOledTone && !isCrossStroke ? 'multiply' : 'normal',
+                filter: isCrossStroke ? 'drop-shadow(0 0 12px rgba(220,38,38,0.85))' : undefined,
               }}
             />
           );
@@ -1375,17 +1510,37 @@ export default function AnnotationOverlay({
         const hNorm = Math.max(0.02, Math.min(1, Number(item.hNorm ?? item.height) || 0.1));
         const boxPointerClass = item.locked || isDrawOrEraseTool ? 'pointer-events-none' : 'pointer-events-auto';
 
+        const isCrossTarget = crossPageDrag && crossPageDrag.itemId === item.id;
+        const crossTransform = isCrossTarget
+          ? `translate3d(${crossPageDrag.dxPx.toFixed(1)}px, ${crossPageDrag.dyPx.toFixed(1)}px, 0)${rot ? ` rotate(${rot}deg)` : ''}`
+          : rot
+            ? `rotate(${rot}deg)`
+            : undefined;
+        const crossHaloClass = isCrossTarget
+          ? 'ring-2 ring-[#DC2626] shadow-[0_0_24px_rgba(220,38,38,0.7)] rounded-lg'
+          : '';
         const commonBoxStyle = {
           left: `${xNorm * width}px`,
           top: `${yNorm * height}px`,
           width: `${wNorm * width}px`,
           height: `${hNorm * height}px`,
-          transform: rot ? `rotate(${rot}deg)` : undefined,
+          transform: crossTransform,
           transformOrigin: 'center center',
-          zIndex: zOrderMap.get(item.id) ?? 10 + layerIdx,
+          zIndex: isCrossTarget ? 999 : (zOrderMap.get(item.id) ?? 10 + layerIdx),
           touchAction: isSelectTool && !item.locked ? 'none' : 'auto',
           pointerEvents: item.locked || isDrawOrEraseTool ? 'none' : undefined,
         };
+        const crossTransferBadge = isCrossTarget ? (
+          <div
+            dir={lang === 'ar' ? 'rtl' : 'ltr'}
+            data-testid="cross-page-transfer-pill"
+            className="pointer-events-none select-none absolute -top-9 left-1/2 -translate-x-1/2 z-[1000] px-2.5 py-1 rounded-full bg-[#DC2626] text-white text-[11px] font-extrabold whitespace-nowrap shadow-[0_4px_16px_rgba(220,38,38,0.65)] border border-white/25"
+          >
+            {lang === 'en'
+              ? `Move to Page ${crossPageDrag.targetPage}`
+              : `نقل إلى صفحة ${crossPageDrag.targetPage}`}
+          </div>
+        ) : null;
 
         const handleObjectPointerDown = (e) => {
           if (!editMode || item.locked) return;
@@ -1420,13 +1575,15 @@ export default function AnnotationOverlay({
               }}
               style={commonBoxStyle}
               className={`absolute ${boxPointerClass} rounded-lg transition-shadow ${
-                isSel
+                crossHaloClass ||
+                (isSel
                   ? 'ring-2 ring-[#E52521] shadow-sm'
                   : editMode && !item.locked
                     ? 'hover:ring-1 hover:ring-[#E52521]/60'
-                    : ''
+                    : '')
               } ${item.locked ? 'cursor-default' : isEditing ? 'cursor-text' : 'cursor-move'}`}
             >
+              {crossTransferBadge}
               <div
                 style={{
                   opacity: boxOpacity,
@@ -1511,9 +1668,11 @@ export default function AnnotationOverlay({
               }}
               style={commonBoxStyle}
               className={`absolute ${boxPointerClass} ${
-                isSel ? 'ring-2 ring-[#E52521] ring-offset-1 ring-offset-transparent rounded-md' : ''
+                crossHaloClass ||
+                (isSel ? 'ring-2 ring-[#E52521] ring-offset-1 ring-offset-transparent rounded-md' : '')
               } ${item.locked ? 'cursor-default' : 'cursor-move'}`}
             >
+              {crossTransferBadge}
               <svg
                 viewBox="0 0 100 100"
                 preserveAspectRatio="none"
@@ -1621,9 +1780,10 @@ export default function AnnotationOverlay({
               onPointerDown={handleObjectPointerDown}
               style={commonBoxStyle}
               className={`absolute ${boxPointerClass} select-none ${
-                isSel ? 'ring-2 ring-[#E52521] rounded-lg' : ''
+                crossHaloClass || (isSel ? 'ring-2 ring-[#E52521] rounded-lg' : '')
               } ${item.locked ? 'cursor-default' : 'cursor-move'}`}
             >
+              {crossTransferBadge}
               <div
                 style={{
                   opacity: boxOpacity,
@@ -1673,13 +1833,15 @@ export default function AnnotationOverlay({
             onPointerDown={handleObjectPointerDown}
             style={commonBoxStyle}
             className={`absolute ${boxPointerClass} select-none ${
-              isSel
+              crossHaloClass ||
+              (isSel
                 ? 'ring-2 ring-[#E52521] rounded-md bg-[#E52521]/[0.04]'
                 : editMode && !item.locked
                   ? 'hover:ring-1 hover:ring-[#E52521]/60 rounded-md'
-                  : ''
+                  : '')
             } ${item.locked ? 'cursor-default' : 'cursor-move'}`}
           >
+            {crossTransferBadge}
             <div className="relative w-full h-full overflow-hidden rounded-[3px]">
               <img
                 src={item.dataUrl}
@@ -1714,6 +1876,7 @@ export default function AnnotationOverlay({
       {/* 4. Sticky Note Pins */}
       {notes.map((note) => {
         const isSel = editMode && selectedId === note.id;
+        const isCrossNote = crossPageDrag && crossPageDrag.itemId === note.id;
         const pinColor = resolveAnnotationHex(note.color, '#FACC15');
         return (
           <button
@@ -1740,18 +1903,36 @@ export default function AnnotationOverlay({
             style={{
               left: `${clamp01(note.xNorm ?? note.x ?? 0.5) * width}px`,
               top: `${clamp01(note.yNorm ?? note.y ?? 0.5) * height}px`,
+              transform: isCrossNote
+                ? `translate(-50%, -50%) translate3d(${crossPageDrag.dxPx.toFixed(1)}px, ${crossPageDrag.dyPx.toFixed(1)}px, 0)`
+                : undefined,
               backgroundColor: pinColor,
               touchAction: isSelectTool && !note.locked ? 'none' : 'auto',
-              zIndex: zOrderMap.get(note.id) ?? 35,
+              zIndex: isCrossNote ? 999 : (zOrderMap.get(note.id) ?? 35),
               pointerEvents: note.locked || isDrawOrEraseTool ? 'none' : undefined,
             }}
             aria-label={note.text || t('editNoteTitle')}
-            className={`absolute -translate-x-1/2 -translate-y-1/2 ${
+            className={`absolute ${!isCrossNote ? '-translate-x-1/2 -translate-y-1/2' : ''} ${
               note.locked || isDrawOrEraseTool ? 'pointer-events-none' : 'pointer-events-auto'
             } w-8 h-8 rounded-full border-2 border-white shadow-[0_6px_18px_rgba(0,0,0,0.45)] flex items-center justify-center text-[#09090B] transition-transform hover:scale-110 ${
-              isSel ? 'ring-2 ring-[#E52521] ring-offset-1 ring-offset-black/40 scale-110' : ''
+              isCrossNote
+                ? 'ring-2 ring-[#DC2626] shadow-[0_0_24px_rgba(220,38,38,0.7)] scale-115'
+                : isSel
+                  ? 'ring-2 ring-[#E52521] ring-offset-1 ring-offset-black/40 scale-110'
+                  : ''
             }`}
           >
+            {isCrossNote && (
+              <span
+                dir={lang === 'ar' ? 'rtl' : 'ltr'}
+                data-testid="cross-page-transfer-pill"
+                className="pointer-events-none select-none absolute -top-9 left-1/2 -translate-x-1/2 z-[1000] px-2.5 py-1 rounded-full bg-[#DC2626] text-white text-[11px] font-extrabold whitespace-nowrap shadow-[0_4px_16px_rgba(220,38,38,0.65)] border border-white/25"
+              >
+                {lang === 'en'
+                  ? `Move to Page ${crossPageDrag.targetPage}`
+                  : `نقل إلى صفحة ${crossPageDrag.targetPage}`}
+              </span>
+            )}
             <StickyNote className="w-4 h-4" strokeWidth={2.4} />
           </button>
         );

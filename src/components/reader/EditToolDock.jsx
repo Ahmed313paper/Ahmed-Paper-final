@@ -79,7 +79,7 @@ const LONG_PRESS_MOVE_TOLERANCE_PX = 12;
 const POPOVER_DISMISS_COOLDOWN_MS = 300;
 
 const QUICK_TOOL_BTN_STYLE = {
-  touchAction: 'none',
+  touchAction: 'pan-x',
   userSelect: 'none',
   WebkitUserSelect: 'none',
   WebkitTouchCallout: 'none',
@@ -1837,20 +1837,25 @@ export default function EditToolDock({
         {/* ENLARGED HORIZONTAL SWIPEABLE BOTTOM EDIT TOOL STRIP (46px targets, 22px icons, hidden scrollbar) */}
         <div
           data-testid="edit-tool-strip"
-          className="pointer-events-auto max-w-[calc(100vw-16px)] flex flex-nowrap items-center gap-2.5 px-3 py-1.5 overflow-x-auto touch-pan-x [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] rounded-full bg-[#0A0A0A]/95 border border-white/14 shadow-[0_14px_40px_rgba(0,0,0,0.7)] text-white"
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-x' }}
+          className="pointer-events-auto max-w-[calc(100vw-16px)] flex flex-nowrap items-center gap-2.5 px-3 py-1.5 overflow-x-auto overscroll-x-contain touch-pan-x [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] rounded-full bg-[#0A0A0A]/95 border border-white/14 shadow-[0_14px_40px_rgba(0,0,0,0.7)] text-white"
         >
           {/* Direct Paste Button inside Annotation Toolbar whenever clipboard holds an item */}
           {hasClipboardItem && (
             <button
               type="button"
               data-testid="edit-toolbar-paste-btn"
+              style={QUICK_TOOL_BTN_STYLE}
               onClick={() => {
                 triggerHaptic(10);
                 onPasteClipboard?.();
               }}
               aria-label={lang === 'en' ? 'Paste' : 'لصق'}
               title={lang === 'en' ? 'Paste' : 'لصق'}
-              className="min-w-[46px] h-[46px] px-3.5 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white inline-flex items-center justify-center gap-1.5 shrink-0 shadow-md shadow-[#DC2626]/35 active:scale-95 transition-all"
+              className="touch-pan-x min-w-[46px] h-[46px] px-3.5 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white inline-flex items-center justify-center gap-1.5 shrink-0 shadow-md shadow-[#DC2626]/35 active:scale-95 transition-all"
             >
               <ClipboardPaste className="w-[22px] h-[22px] shrink-0" strokeWidth={2.2} />
               <span className="text-xs font-extrabold leading-none whitespace-nowrap">
@@ -1878,7 +1883,7 @@ export default function EditToolDock({
                 aria-label={label}
                 title={label}
                 {...handlers}
-                className={`relative min-w-[46px] h-[46px] rounded-full inline-flex items-center justify-center transition-all duration-200 shrink-0 active:scale-95 ${
+                className={`touch-pan-x relative min-w-[46px] h-[46px] rounded-full inline-flex items-center justify-center transition-all duration-200 shrink-0 active:scale-95 ${
                   active
                     ? 'bg-[#DC2626] text-white px-3.5 gap-2 shadow-md shadow-[#DC2626]/35'
                     : 'w-[46px] text-white/75 hover:text-white hover:bg-white/10'
@@ -1914,7 +1919,7 @@ export default function EditToolDock({
               triggerHaptic(8);
               onUndo?.();
             }}
-            className="min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-all shrink-0 active:scale-95"
+            className="touch-pan-x min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-all shrink-0 active:scale-95"
           >
             <Undo2 className="w-[22px] h-[22px] shrink-0" />
           </button>
@@ -1931,7 +1936,7 @@ export default function EditToolDock({
                 triggerHaptic(8);
                 onRedo?.();
               }}
-              className="min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-[#FB7185] hover:text-white hover:bg-white/10 transition-all shrink-0 active:scale-95"
+              className="touch-pan-x min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-[#FB7185] hover:text-white hover:bg-white/10 transition-all shrink-0 active:scale-95"
             >
               <Redo2 className="w-[22px] h-[22px] shrink-0" />
             </button>
@@ -1949,7 +1954,7 @@ export default function EditToolDock({
               triggerHaptic(8);
               onToggleSnap?.();
             }}
-            className={`min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center transition-all shrink-0 active:scale-95 ${
+            className={`touch-pan-x min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center transition-all shrink-0 active:scale-95 ${
               snapEnabled
                 ? 'bg-[#E11D48]/22 text-[#FB7185] border border-[#E11D48]/45'
                 : 'text-white/55 hover:text-white hover:bg-white/10'
@@ -1971,7 +1976,7 @@ export default function EditToolDock({
               setOpenPopover(null);
               onOpenLayers?.();
             }}
-            className="relative min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 transition-all shrink-0 active:scale-95"
+            className="touch-pan-x relative min-w-[46px] w-[46px] h-[46px] rounded-full inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 transition-all shrink-0 active:scale-95"
           >
             <Layers className="w-[22px] h-[22px] shrink-0" />
             {pageLayerCount > 0 && (

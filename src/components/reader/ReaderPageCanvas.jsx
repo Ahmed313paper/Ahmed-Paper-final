@@ -116,6 +116,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
   const [renderSeq, setRenderSeq] = useState(0);
   const [cropInsets, setCropInsets] = useState(null);
   const [activeNoteHighlight, setActiveNoteHighlight] = useState(null);
+  const [isDraggingOverlayObject, setIsDraggingOverlayObject] = useState(false);
 
   const dimensions = useMemo(() => {
     const width = Math.max(1, targetWidth);
@@ -734,9 +735,11 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         height: `${cropLayout.viewportHeight}px`,
         userSelect: 'none',
         WebkitTouchCallout: 'none',
+        overflow: isDraggingOverlayObject ? 'visible' : undefined,
+        zIndex: isDraggingOverlayObject ? 60 : undefined,
       }}
       className={`relative mx-auto shrink-0 rounded-[4px] select-none transition-shadow duration-200 ${
-        cropLayout.active ? 'overflow-hidden' : ''
+        cropLayout.active && !isDraggingOverlayObject ? 'overflow-hidden' : ''
       } ${
         isOledTone
           ? 'bg-[#0F0F12] shadow-[0_14px_48px_rgba(0,0,0,0.85)] ring-1 ring-white/10'
@@ -903,6 +906,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
           onToggleLock={onToggleLock}
           onFlattenAnnotation={onFlattenAnnotation}
           onConsumedAutoEdit={onConsumedAutoEdit}
+          onDraggingStateChange={setIsDraggingOverlayObject}
           onInspectMarkupNote={(mk) =>
             setActiveNoteHighlight((curr) => (curr?.id === mk.id ? null : mk))
           }

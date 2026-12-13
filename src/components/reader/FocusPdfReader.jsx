@@ -71,6 +71,7 @@ import {
   deletePageLayerRow,
   duplicateAnnotation,
   getAnnotationBounds,
+  getNextPageTopZIndex,
   makeAnnotationId,
   moveAnnotationByDelta,
   moveOrCopyLayerToPage,
@@ -1520,7 +1521,11 @@ export default function FocusPdfReader({
   const handleAddAnnotation = useCallback(
     (item) => {
       if (!item) return;
-      commitAnnotations((prev) => [...prev, item]);
+      commitAnnotations((prev) => {
+        const targetPage = Math.max(1, Number(item.pageNumber) || 1);
+        const topZ = getNextPageTopZIndex(prev, targetPage);
+        return [...prev, { ...item, pageNumber: targetPage, zIndex: topZ }];
+      });
     },
     [commitAnnotations]
   );
@@ -1528,9 +1533,22 @@ export default function FocusPdfReader({
   const handleUpdateAnnotation = useCallback(
     (updatedItem) => {
       if (!updatedItem?.id) return;
-      commitAnnotations((prev) =>
-        prev.map((item) => (item.id === updatedItem.id ? updatedItem : item))
-      );
+      commitAnnotations((prev) => {
+        const existing = prev.find((item) => item.id === updatedItem.id);
+        const prevPage = Number(existing?.pageNumber) || 1;
+        const nextPage = Math.max(1, Number(updatedItem.pageNumber) || prevPage);
+        // When an element is moved onto a different page via cross-page drag, place it at top of that page's layer stack
+        const nextZ =
+          existing && nextPage !== prevPage
+            ? getNextPageTopZIndex(prev, nextPage)
+            : updatedItem.zIndex;
+        const resolved = {
+          ...updatedItem,
+          pageNumber: nextPage,
+          ...(typeof nextZ === 'number' ? { zIndex: nextZ } : {}),
+        };
+        return prev.map((item) => (item.id === updatedItem.id ? resolved : item));
+      });
     },
     [commitAnnotations]
   );
@@ -1548,7 +1566,10 @@ export default function FocusPdfReader({
     (item) => {
       if (!item) return;
       const copy = duplicateAnnotation(item);
-      commitAnnotations((prev) => [...prev, copy]);
+      commitAnnotations((prev) => {
+        const targetPage = Math.max(1, Number(copy.pageNumber) || 1);
+        return [...prev, { ...copy, zIndex: getNextPageTopZIndex(prev, targetPage) }];
+      });
       setSelectedAnnotationId(copy.id);
     },
     [commitAnnotations]
@@ -1627,12 +1648,15 @@ export default function FocusPdfReader({
     });
     if (!pasted) return;
 
-    // Keep reader firmly anchored on targetPage and suppress any scroll-to-selection jump
+    // Keep reader firmly anchored on targetPage and place pasted element at top of targetPage's layer stack
     currentPageRef.current = targetPage;
     if (currentPage !== targetPage) {
       setCurrentPage(targetPage);
     }
-    commitAnnotations((prev) => [...prev, pasted]);
+    commitAnnotations((prev) => [
+      ...prev,
+      { ...pasted, pageNumber: targetPage, zIndex: getNextPageTopZIndex(prev, targetPage) },
+    ]);
     setActiveTool('select');
     setSelectedAnnotationId(pasted.id);
     if (container && savedScrollTop !== null) {
@@ -1760,7 +1784,10 @@ export default function FocusPdfReader({
         createdAt: Date.now(),
       });
       setPendingInsertPoint(null);
-      commitAnnotations((prev) => [...prev, newObj]);
+      commitAnnotations((prev) => [
+        ...prev,
+        { ...newObj, zIndex: getNextPageTopZIndex(prev, pageNum) },
+      ]);
       setActiveTool('select');
       setSelectedAnnotationId(newObj.id);
       triggerHaptic(10);
@@ -2848,10 +2875,76 @@ export default function FocusPdfReader({
     };
   }, []);
 
-  // Smart Double-Tap Zoom: 100% -> 200%, any zoom != 100% -> 100%
+  // Smart Double-Tap Zoom: <= 1.05 -> 2.2x (220%), > 1.05 -> 1.0x (100%)
   const computeSmartDoubleTapZoom = useCallback((currentZoom) => {
     const z = Number(currentZoom) || 1.0;
-    return Math.abs(z - 1.0) < 0.03 ? 2.0 : 1.0;
+    return z <= 1.05 ? 2.2 : 1.0;
+  }, []);
+
+  const doubleTapAnimRafRef = useRef(null);
+
+  // Smooth 240ms cubic ease-out GPU focal-point double-tap zoom animation
+  const animateZoomAroundPoint = useCallback(
+    (targetScale, focalClientX, focalClientY) => {
+      if (doubleTapAnimRafRef.current) {
+        window.cancelAnimationFrame(doubleTapAnimRafRef.current);
+        doubleTapAnimRafRef.current = null;
+      }
+      const container = scrollContainerRef.current;
+      const wrapper = pagesWrapperRef.current;
+      const goalScale = clampZoom(targetScale);
+      const startScale = zoomRef.current;
+
+      if (!container || !wrapper || Math.abs(goalScale - startScale) < 0.01) {
+        commitZoomAroundPoint(goalScale, focalClientX, focalClientY);
+        return;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const fx = Number.isFinite(focalClientX) ? focalClientX : rect.left + rect.width / 2;
+      const fy = Number.isFinite(focalClientY) ? focalClientY : rect.top + rect.height / 2;
+      const anchor = captureAnchorForPoint(fx, fy);
+      const contentX = fx - rect.left + container.scrollLeft;
+      const contentY = fy - rect.top + container.scrollTop;
+      const startTs = performance.now();
+      const durationMs = 240;
+
+      showTransientZoomBadge(goalScale);
+
+      const step = (now) => {
+        const rawT = Math.min(1, Math.max(0, (now - startTs) / durationMs));
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        const curScale = startScale + (goalScale - startScale) * eased;
+        const relScale = curScale / startScale;
+        const tx = contentX - contentX * relScale;
+        const ty = contentY - contentY * relScale;
+
+        wrapper.style.willChange = 'transform';
+        wrapper.style.transformOrigin = '0 0';
+        wrapper.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${relScale.toFixed(5)})`;
+
+        if (rawT < 1) {
+          doubleTapAnimRafRef.current = window.requestAnimationFrame(step);
+        } else {
+          doubleTapAnimRafRef.current = null;
+          wrapper.style.transform = '';
+          wrapper.style.willChange = '';
+          commitZoomAroundPoint(goalScale, fx, fy, 0, 0, anchor);
+        }
+      };
+
+      doubleTapAnimRafRef.current = window.requestAnimationFrame(step);
+    },
+    [captureAnchorForPoint, commitZoomAroundPoint, showTransientZoomBadge]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (doubleTapAnimRafRef.current) {
+        window.cancelAnimationFrame(doubleTapAnimRafRef.current);
+        doubleTapAnimRafRef.current = null;
+      }
+    };
   }, []);
 
   // rAF-throttled passive scroll tracking (ZERO synchronous setState on scroll; commits only on settle)
@@ -3408,8 +3501,8 @@ export default function FocusPdfReader({
       const prev = lastTapRef.current;
       if (
         prev &&
-        now - prev.time < 300 &&
-        Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 28
+        now - prev.time <= 230 &&
+        Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) <= 24
       ) {
         lastTapRef.current = null;
         if (clickToggleTimerRef.current) {
@@ -3418,7 +3511,7 @@ export default function FocusPdfReader({
         }
         suppressNextClickRef.current = true;
         const target = computeSmartDoubleTapZoom(zoomRef.current);
-        commitZoomAroundPoint(target, touch.clientX, touch.clientY);
+        animateZoomAroundPoint(target, touch.clientX, touch.clientY);
         return;
       }
       lastTapRef.current = { time: now, x: touch.clientX, y: touch.clientY };
@@ -3445,7 +3538,7 @@ export default function FocusPdfReader({
     setSelectionState(null);
     suppressNextClickRef.current = true;
     const target = computeSmartDoubleTapZoom(zoomRef.current);
-    commitZoomAroundPoint(target, e.clientX, e.clientY);
+    animateZoomAroundPoint(target, e.clientX, e.clientY);
   };
 
   const handleSaveMarkup = useCallback(
@@ -3887,8 +3980,8 @@ export default function FocusPdfReader({
         if (tabDropdownOpen) setTabDropdownOpen(false);
         if (moreMenuOpen) setMoreMenuOpen(false);
       }}
-      className={`fixed inset-0 h-[100vh] h-[100dvh] z-[80] flex flex-col overflow-hidden transition-colors duration-200 ${
-        isLightBackdrop ? 'bg-[#EAE8E3] text-[#09090B]' : 'bg-[#000000] text-white'
+      className={`fixed inset-0 h-[100dvh] w-full z-[80] flex flex-col overflow-hidden transition-colors duration-200 ${
+        isLightBackdrop ? 'bg-[#F8FAFC] text-[#09090B]' : 'bg-[#000000] text-white'
       }`}
     >
       <div className="relative z-10 flex-1 min-h-0 flex flex-col">
@@ -4675,12 +4768,12 @@ export default function FocusPdfReader({
               onTouchEnd={handleViewportTouchEnd}
               style={{
                 WebkitOverflowScrolling: 'touch',
-                touchAction: isEditMode ? undefined : 'pan-x pan-y',
+                touchAction: isEditMode ? undefined : zoom > 1.02 ? 'pan-x pan-y' : 'pan-y',
                 scrollBehavior: 'auto',
                 scrollSnapType: 'none',
               }}
               data-testid="reader-canvas-viewport"
-              className={`flex-1 no-scrollbar p-0 overflow-auto overscroll-y-contain ${
+              className={`flex-1 no-scrollbar p-0 overflow-auto overscroll-contain ${
                 eyedropperActive ? 'cursor-crosshair' : ''
               }`}
             >

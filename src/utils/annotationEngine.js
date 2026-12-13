@@ -888,6 +888,73 @@ export function duplicateAnnotation(item) {
 }
 
 /**
+ * Computes the next strictly monotonic top-of-stack zIndex for a specific page
+ * so any created, pasted, or cross-page transferred element always renders on top.
+ */
+export function getNextPageTopZIndex(annotations = [], pageNumber = 1) {
+  const targetPage = Math.max(1, Number(pageNumber) || 1);
+  let maxZ = 0;
+  if (Array.isArray(annotations)) {
+    for (let i = 0; i < annotations.length; i += 1) {
+      const a = annotations[i];
+      if (!a || (Number(a.pageNumber) || 1) !== targetPage) continue;
+      const z = typeof a.zIndex === 'number' && Number.isFinite(a.zIndex) ? a.zIndex : i + 1;
+      if (z > maxZ) maxZ = z;
+    }
+  }
+  return maxZ + 1;
+}
+
+/**
+ * Transfers an annotation/element onto `targetPageNumber`, converting its position cleanly
+ * into `targetPageNumber`'s local normalized [0..1] coordinate space centered at
+ * `(localCenterX, localCenterY)` and placing it at the top of the target page's layer stack.
+ */
+export function transferAnnotationToPage(
+  item,
+  targetPageNumber,
+  localCenterX = 0.5,
+  localCenterY = 0.5,
+  targetTopZIndex = undefined
+) {
+  if (!item) return null;
+  const targetPage = Math.max(1, Number(targetPageNumber) || 1);
+  const cx = clamp01(Number.isFinite(localCenterX) ? localCenterX : 0.5);
+  const cy = clamp01(Number.isFinite(localCenterY) ? localCenterY : 0.5);
+
+  const base = {
+    ...item,
+    pageNumber: targetPage,
+    ...(typeof targetTopZIndex === 'number' ? { zIndex: targetTopZIndex } : {}),
+    updatedAt: Date.now(),
+    ...(Array.isArray(item.points) ? { points: item.points.map((p) => ({ ...p })) } : {}),
+    ...(Array.isArray(item.rects) ? { rects: item.rects.map((r) => ({ ...r })) } : {}),
+  };
+
+  if (base.type === 'note') {
+    return {
+      ...base,
+      x: Math.max(0.03, Math.min(0.97, cx)),
+      y: Math.max(0.03, Math.min(0.97, cy)),
+    };
+  }
+
+  const bounds = getAnnotationBounds(base);
+  if (bounds) {
+    const currCx = bounds.x + bounds.width / 2;
+    const currCy = bounds.y + bounds.height / 2;
+    const moved = moveAnnotationByDelta(base, cx - currCx, cy - currCy);
+    return normalizeAnnotationCoordinates({
+      ...moved,
+      pageNumber: targetPage,
+      ...(typeof targetTopZIndex === 'number' ? { zIndex: targetTopZIndex } : {}),
+    });
+  }
+
+  return normalizeAnnotationCoordinates(base);
+}
+
+/**
  * Prepares a copied clipboard object for pasting onto a target page (cross-page clipboard).
  */
 export function prepareClipboardObjectForPage(

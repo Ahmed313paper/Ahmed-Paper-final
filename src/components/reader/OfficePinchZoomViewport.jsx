@@ -206,7 +206,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
       const contentX = fx - rect.left + startScrollLeft;
       const contentY = fy - rect.top + startScrollTop;
       const startTs = performance.now();
-      const durationMs = 210;
+      const durationMs = 240;
 
       const step = (now) => {
         const rawT = Math.min(1, Math.max(0, (now - startTs) / durationMs));
@@ -217,6 +217,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
         const tx = contentX - contentX * relScale;
         const ty = contentY - contentY * relScale;
 
+        stage.style.willChange = 'transform';
         stage.style.transformOrigin = '0 0';
         stage.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${relScale.toFixed(4)})`;
 
@@ -379,15 +380,15 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
         const prev = lastTapRef.current;
         if (
           prev &&
-          now - prev.time < 300 &&
-          Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 28
+          now - prev.time <= 230 &&
+          Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) <= 24
         ) {
           if (singleTapTimerRef.current) {
             window.clearTimeout(singleTapTimerRef.current);
             singleTapTimerRef.current = null;
           }
           lastTapRef.current = null;
-          const next = computeOfficeDoubleTapZoom(zoomRef.current);
+          const next = zoomRef.current <= 1.05 ? 2.2 : OFFICE_MIN_ZOOM;
           animateZoomTo(next, touch.clientX, touch.clientY);
         } else {
           lastTapRef.current = { time: now, x: touch.clientX, y: touch.clientY };
@@ -396,7 +397,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
             singleTapTimerRef.current = window.setTimeout(() => {
               singleTapTimerRef.current = null;
               onSingleTapRef.current?.();
-            }, 260);
+            }, 230);
           }
         }
       }
@@ -428,7 +429,11 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
 
   const handleDoubleClick = (e) => {
     if (e.target?.closest?.('button, a, input, [data-reader-floating-ui="true"]')) return;
-    const next = computeOfficeDoubleTapZoom(zoomRef.current);
+    if (singleTapTimerRef.current) {
+      window.clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = null;
+    }
+    const next = zoomRef.current <= 1.05 ? 2.2 : OFFICE_MIN_ZOOM;
     animateZoomTo(next, e.clientX, e.clientY);
   };
 
@@ -459,11 +464,13 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
         data-office-zoom={zoom.toFixed(2)}
         onDoubleClick={handleDoubleClick}
         style={{
-          touchAction: zoom > OFFICE_MIN_ZOOM + 0.01 ? 'pan-x pan-y' : 'pan-y',
+          touchAction: zoom > 1.02 ? 'pan-x pan-y' : 'pan-y',
           WebkitOverflowScrolling: 'touch',
+          scrollBehavior: 'auto',
+          scrollSnapType: 'none',
           padding: `${OFFICE_PAGE_GAP_PX}px ${OFFICE_SIDE_PAD_PX}px`,
         }}
-        className={`relative flex-1 min-h-0 overflow-auto no-scrollbar overscroll-y-contain ${className}`}
+        className={`relative flex-1 min-h-0 overflow-auto no-scrollbar overscroll-contain ${className}`}
       >
         <div
           ref={stageRef}

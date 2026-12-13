@@ -58,6 +58,26 @@
     scroll-behavior: smooth;
     color-scheme: light;
     overscroll-behavior-y: none;
+    background-color: #F8FAFC;
+    min-height: 100dvh;
+  }
+
+  html.dark,
+  html.dark.theme-oled {
+    background-color: #000000;
+  }
+
+  body,
+  #root {
+    min-height: 100dvh;
+    background-color: #F8FAFC;
+  }
+
+  html.dark body,
+  html.dark #root,
+  html.dark.theme-oled body,
+  html.dark.theme-oled #root {
+    background-color: #000000;
   }
 
   html[lang="en"],

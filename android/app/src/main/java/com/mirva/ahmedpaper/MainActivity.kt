@@ -1,8 +1,12 @@
 package com.mirva.ahmedpaper
 
 import android.content.Intent
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.WindowCompat
 import com.getcapacitor.BridgeActivity
 
 /**
@@ -21,10 +25,33 @@ class MainActivity : BridgeActivity() {
         registerPlugin(AhmedPaperPlugin::class.java)
         super.onCreate(savedInstanceState)
 
+        configureEdgeToEdgeCutout()
         configureWebViewHaptics()
         registerNativeBackHandler()
         forwardIncomingIntent(intent, isWarmResume = false)
         hasCompletedOnCreate = true
+    }
+
+    /**
+     * Enables true edge-to-edge display cutout rendering so hiding the Android status bar
+     * in immersive reader mode never leaves a gray bar at the top of the screen.
+     */
+    private fun configureEdgeToEdgeCutout() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
     }
 
     override fun onResume() {
