@@ -383,6 +383,7 @@ export async function savePdfToVault({
   id,
   name,
   bytes,
+  size = null,
   pageCount = 1,
   path,
   sourceType = 'imported',
@@ -399,12 +400,13 @@ export async function savePdfToVault({
   const now = Date.now();
   const safeName = String(name || 'document.pdf').trim() || 'document.pdf';
   const resolvedDocType = docType || inferDocTypeFromName(safeName, 'pdf');
-  const buf = toArrayBufferCopy(bytes);
+  const buf = bytes ? toArrayBufferCopy(bytes) : new ArrayBuffer(0);
+  const resolvedSize = buf.byteLength > 0 ? buf.byteLength : Math.max(0, Number(size) || 0);
   const record = {
     id: id || `pdf-${now}-${Math.random().toString(36).slice(2, 8)}`,
     name: safeName,
     docType: resolvedDocType,
-    size: buf.byteLength,
+    size: resolvedSize,
     pageCount: Math.max(1, Number(pageCount) || 1),
     path: normalizePathLabel(path, sourceType),
     sourceType,
@@ -522,11 +524,18 @@ export async function touchVaultFileOpened(id, lastReadPage = null) {
   }));
 }
 
-export async function saveVaultLastReadPage(id, pageNumber) {
-  return updateVaultFileMeta(id, (existing) => ({
-    lastReadPage: clampPageNumber(pageNumber, existing.pageCount),
-    lastOpened: Date.now(),
-  }));
+export async function saveVaultLastReadPage(id, pageNumber, totalPages = null) {
+  return updateVaultFileMeta(id, (existing) => {
+    const resolvedTotal = Math.max(
+      1,
+      Number(totalPages) || Number(existing.pageCount) || 1
+    );
+    return {
+      pageCount: resolvedTotal,
+      lastReadPage: clampPageNumber(pageNumber, resolvedTotal),
+      lastOpened: Date.now(),
+    };
+  });
 }
 
 export async function toggleVaultBookmark(id, pageNumber, label = '') {

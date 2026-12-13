@@ -90,6 +90,12 @@ export interface VibratePulseResult {
   durationMs?: number;
 }
 
+export interface NativePdfThumbnailResult {
+  thumbnailUrl: string;
+  path?: string;
+  cached?: boolean;
+}
+
 interface AhmedPaperNativePlugin {
   getLaunchIntentDocument(): Promise<NativeIncomingDocument>;
   checkStoragePermission(): Promise<StoragePermissionResult>;
@@ -118,6 +124,10 @@ interface AhmedPaperNativePlugin {
     size?: number;
   }>;
   vibrateOnce(): Promise<VibratePulseResult>;
+  renderPdfThumbnail(options: {
+    path: string;
+    width?: number;
+  }): Promise<NativePdfThumbnailResult>;
   exitApp(): Promise<{ exited: boolean }>;
   addListener(
     eventName: 'mirva:incomingDocument',
@@ -146,6 +156,55 @@ const EMPTY_SCAN: DeviceDocumentsScanResult = {
   files: [],
   hasAllFilesAccess: false,
 };
+
+const nativeThumbnailUrlCache = new Map<string, string | null>();
+const nativeThumbnailInflight = new Map<string, Promise<string | null>>();
+
+/**
+ * Converts a local native file path into a zero-copy Capacitor WebView stream URL.
+ */
+export function toNativeStreamUrl(filePath: string | null | undefined): string | null {
+  if (!filePath || !isNativeAndroid()) return null;
+  try {
+    return Capacitor.convertFileSrc(filePath);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Renders (or retrieves from deterministic SHA-256 WebP cache) a PDF cover thumbnail
+ * via native Android PdfRenderer without blocking the JS thread.
+ */
+export async function getNativePdfThumbnail(
+  filePath: string | null | undefined,
+  width = 240
+): Promise<string | null> {
+  if (!filePath || !isNativeAndroid()) return null;
+  const key = `${filePath}::${width}`;
+  if (nativeThumbnailUrlCache.has(key)) {
+    return nativeThumbnailUrlCache.get(key) ?? null;
+  }
+  const existingPromise = nativeThumbnailInflight.get(key);
+  if (existingPromise) return existingPromise;
+
+  const task = AhmedPaperNative.renderPdfThumbnail({ path: filePath, width })
+    .then((res) => {
+      const url = res?.thumbnailUrl || (res?.path ? toNativeStreamUrl(res.path) : null);
+      nativeThumbnailUrlCache.set(key, url || null);
+      return url || null;
+    })
+    .catch(() => {
+      nativeThumbnailUrlCache.set(key, null);
+      return null;
+    })
+    .finally(() => {
+      nativeThumbnailInflight.delete(key);
+    });
+
+  nativeThumbnailInflight.set(key, task);
+  return task;
+}
 
 /**
  * Returns true strictly when running inside the Capacitor native Android APK shell.

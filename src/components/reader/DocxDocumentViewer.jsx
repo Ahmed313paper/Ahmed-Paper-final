@@ -10,6 +10,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import DOMPurify from 'dompurify';
+import JSZip from 'jszip';
 import { useI18n } from '../../utils/i18n.js';
 import {
   OFFICE_MAX_ZOOM,
@@ -34,6 +35,135 @@ const TONE_CLASS_MAP = {
   dim: 'reader-tone-dim',
   'oled-dark': 'reader-tone-smart-dark',
 };
+
+function escapeHtmlText(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Tier 3A silent fallback: extracts <w:t> text grouped by <w:p> directly from word/document.xml
+ * via JSZip when docx-preview and mammoth both fail on a malformed OOXML archive.
+ */
+async function extractDocxXmlParagraphsHtml(arrayBuffer) {
+  try {
+    const zip = await JSZip.loadAsync(arrayBuffer);
+    const docEntry = zip.file('word/document.xml');
+    if (!docEntry) return '';
+    const xml = await docEntry.async('string');
+    if (!xml) return '';
+
+    const paragraphs = [];
+    if (typeof DOMParser !== 'undefined') {
+      try {
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        const pNodes = Array.from(doc.getElementsByTagName('*')).filter(
+          (n) => n.localName === 'p'
+        );
+        for (const pNode of pNodes) {
+          const tNodes = Array.from(pNode.getElementsByTagName('*')).filter(
+            (n) => n.localName === 't'
+          );
+          const line = tNodes
+            .map((t) => t.textContent || '')
+            .join('')
+            .trim();
+          if (line) paragraphs.push(line);
+        }
+      } catch {
+        // Fall through to regex extraction
+      }
+    }
+
+    if (paragraphs.length === 0) {
+      const pBlocks = xml.split(/<\/w:p>/i);
+      for (const block of pBlocks) {
+        const matches = [...block.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/gi)];
+        const line = matches
+          .map((m) => m[1] || '')
+          .join('')
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'")
+          .trim();
+        if (line) paragraphs.push(line);
+      }
+    }
+
+    if (paragraphs.length === 0) return '';
+    return paragraphs.map((p) => `<p dir="auto">${escapeHtmlText(p)}</p>`).join('\n');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Tier 3B silent fallback for legacy binary .doc (OLE2) files:
+ * extracts clean readable Arabic/Latin UTF-16LE or ASCII paragraph runs.
+ */
+function extractLegacyDocTextHtml(arrayBuffer) {
+  try {
+    const bytes = new Uint8Array(arrayBuffer);
+    if (bytes.length < 32) return '';
+    const runs = [];
+    let current = '';
+
+    // Scan UTF-16LE streams (Word 97-2003 stores Arabic & Unicode text as UTF-16LE)
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+      const code = bytes[i] | (bytes[i + 1] << 8);
+      const isArabic = code >= 0x0600 && code <= 0x06ff;
+      const isPrintableLatin = code >= 0x20 && code <= 0x7e;
+      const isNewline = code === 0x0d || code === 0x0a;
+      if (isArabic || isPrintableLatin) {
+        current += String.fromCharCode(code);
+      } else if (isNewline) {
+        const trimmed = current.trim();
+        if (trimmed.length >= 4 && /[\u0600-\u06FFa-zA-Z]/.test(trimmed)) {
+          runs.push(trimmed);
+        }
+        current = '';
+      } else {
+        const trimmed = current.trim();
+        if (trimmed.length >= 8 && /[\u0600-\u06FFa-zA-Z]{3,}/.test(trimmed)) {
+          runs.push(trimmed);
+        }
+        current = '';
+      }
+      if (runs.length >= 600) break;
+    }
+
+    const tail = current.trim();
+    if (tail.length >= 4 && /[\u0600-\u06FFa-zA-Z]/.test(tail)) {
+      runs.push(tail);
+    }
+
+    const unique = runs.filter(
+      (line) => !/^(?:Root Entry|WordDocument|1Table|0Table|SummaryInformation|CompObj|Microsoft Word)/i.test(line)
+    );
+    if (unique.length === 0) return '';
+    return unique.map((p) => `<p dir="auto">${escapeHtmlText(p)}</p>`).join('\n');
+  } catch {
+    return '';
+  }
+}
+
+function applyBidiAutoToDocxDom(rootEl) {
+  if (!rootEl) return;
+  try {
+    rootEl.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote').forEach((el) => {
+      if (!el.getAttribute('dir')) {
+        el.setAttribute('dir', 'auto');
+      }
+    });
+  } catch {
+    // ignore
+  }
+}
 
 /**
  * Ahmed's Paper V3.2 — Xodo-Style Auto-Fit Virtual A4 DOCX Viewer & Clean A4 PDF Export
@@ -112,17 +242,18 @@ export function DocxDocumentViewer({
           });
           if (!cancelled) {
             normalizeDocxDomElement(mountRef.current);
+            applyBidiAutoToDocxDom(mountRef.current);
             setStatus('ready');
             return;
           }
         }
       } catch {
-        // Fall through cleanly to mammoth + DOMPurify fallback
+        // Fall through silently to mammoth + DOMPurify fallback
       }
 
       if (cancelled) return;
 
-      // Secondary fault-tolerant fallback: mammoth -> DOMPurify
+      // Secondary silent fallback: mammoth -> DOMPurify
       try {
         const mammothMod = await import('mammoth');
         const mammoth = mammothMod?.default || mammothMod;
@@ -130,27 +261,37 @@ export function DocxDocumentViewer({
         const cleanHtml = DOMPurify.sanitize(result?.value || '', {
           USE_PROFILES: { html: true },
         });
-        if (!cancelled) {
-          if (!cleanHtml.trim()) {
-            setStatus('error');
-            setErrorMsg(
-              isEn
-                ? 'Could not extract readable content from this Word document.'
-                : 'تعذّر استخراج محتوى مقروء من ملف Word هذا.'
-            );
-          } else {
-            setFallbackHtml(cleanHtml);
-            setStatus('fallback');
-          }
+        if (!cancelled && cleanHtml.trim()) {
+          setFallbackHtml(cleanHtml);
+          setStatus('fallback');
+          return;
         }
       } catch {
-        if (!cancelled) {
-          setStatus('error');
-          setErrorMsg(
-            isEn
-              ? 'This Word file could not be opened. It may be corrupted or encrypted.'
-              : 'تعذّر فتح ملف Word هذا — قد يكون تالفاً أو محمياً بكلمة مرور.'
+        // Fall through silently to JSZip word/document.xml & legacy .doc text extractor
+      }
+
+      if (cancelled) return;
+
+      // Tertiary silent fallback: JSZip <w:t> XML extractor or legacy binary .doc text extractor
+      const xmlHtml = await extractDocxXmlParagraphsHtml(safeBuf);
+      const extractedHtml = xmlHtml || extractLegacyDocTextHtml(safeBuf);
+      const safeFallback = DOMPurify.sanitize(extractedHtml, {
+        USE_PROFILES: { html: true },
+      });
+
+      if (!cancelled) {
+        if (safeFallback.trim()) {
+          setFallbackHtml(safeFallback);
+          setStatus('fallback');
+        } else {
+          setFallbackHtml(
+            `<p dir="auto">${escapeHtmlText(
+              isEn
+                ? 'This document contains non-text or empty content.'
+                : 'يحتوي هذا المستند على عناصر غير نصية أو صفحات فارغة.'
+            )}</p>`
           );
+          setStatus('fallback');
         }
       }
     };
@@ -291,6 +432,13 @@ export function DocxDocumentViewer({
           border-radius: 12px !important;
           box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18) !important;
           margin-bottom: 12px !important;
+          unicode-bidi: plaintext;
+        }
+        .ap-docx-a4-root p,
+        .ap-docx-a4-root li,
+        .ap-docx-a4-root td,
+        .ap-docx-a4-root th {
+          unicode-bidi: plaintext;
         }
       `}</style>
 

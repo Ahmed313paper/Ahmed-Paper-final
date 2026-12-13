@@ -4,9 +4,18 @@ import { PDFJS_FONT_CONFIG, buildPdfJsDocumentParams } from './pdfJsConfig.js';
 
 export { PDFJS_FONT_CONFIG, buildPdfJsDocumentParams };
 
+const LOCAL_WORKER_URL = (() => {
+  if (bundledWorkerUrl) return bundledWorkerUrl;
+  try {
+    return new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
+  } catch {
+    return '';
+  }
+})();
+
 export function configurePdfWorker() {
-  if (bundledWorkerUrl) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = bundledWorkerUrl;
+  if (LOCAL_WORKER_URL) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = LOCAL_WORKER_URL;
   }
 }
 
@@ -15,10 +24,11 @@ configurePdfWorker();
 
 /**
  * Safely opens a PDF document with pdfjs-dist 100% locally (zero CDN):
+ * - Supports zero-copy URL streaming (`Capacitor.convertFileSrc` / `webUrl`) or binary `Uint8Array`
  * 1) Local Vite-bundled module worker + local standard fonts & CMaps
  * 2) Main-thread fallback (`disableWorker: true`) if worker instantiation is restricted
  */
-export async function openPdfJsDocument(bytes, options = {}) {
+export async function openPdfJsDocument(sourceOrBytes, options = {}) {
   const extra = {};
   if (typeof options?.password === 'string' && options.password.length > 0) {
     extra.password = options.password;
@@ -32,7 +42,7 @@ export async function openPdfJsDocument(bytes, options = {}) {
 
   try {
     configurePdfWorker();
-    const task = pdfjsLib.getDocument(buildPdfJsDocumentParams(bytes, extra));
+    const task = pdfjsLib.getDocument(buildPdfJsDocumentParams(sourceOrBytes, extra));
     return await task.promise;
   } catch (firstErr) {
     if (isPasswordErr(firstErr)) {
@@ -41,7 +51,7 @@ export async function openPdfJsDocument(bytes, options = {}) {
 
     // Offline graceful fallback: disable worker so previews never crash or touch an external CDN
     const fallbackTask = pdfjsLib.getDocument(
-      buildPdfJsDocumentParams(bytes, { ...extra, disableWorker: true })
+      buildPdfJsDocumentParams(sourceOrBytes, { ...extra, disableWorker: true })
     );
     return await fallbackTask.promise;
   }

@@ -48,6 +48,7 @@ import {
   saveOutputDocument,
   scanDeviceDocuments,
   shareNativeFile,
+  toNativeStreamUrl,
 } from './utils/ahmedPaperNative.ts';
 import {
   buildIncomingRoutePlan,
@@ -760,9 +761,16 @@ export default function App() {
 
   const openVaultRecordInReader = useCallback(async (fileMeta, preloadedBytes = null) => {
     if (!fileMeta) return;
+    const resolvedDocType = fileMeta.docType || inferDocTypeFromName(fileMeta.name);
+    const nativeStreamUrl =
+      resolvedDocType === 'pdf' && isNativeAndroid()
+        ? toNativeStreamUrl(fileMeta.nativePath) || fileMeta.nativeWebUrl || fileMeta.webUrl || null
+        : null;
+
     let bytes = preloadedBytes;
 
-    if (!bytes) {
+    // Zero-copy streaming on native Android PDFs: avoid duplicating multi-hundred-MB PDFs in RAM
+    if (!bytes && !nativeStreamUrl) {
       if (fileMeta.sourceType === 'linked' && fileMeta.fileHandle) {
         try {
           const handleFile = await fileMeta.fileHandle.getFile();
@@ -773,10 +781,18 @@ export default function App() {
         }
       } else {
         bytes = await getVaultFileBytes(fileMeta.id);
+        if ((!bytes || bytes.byteLength === 0) && (fileMeta.nativeWebUrl || fileMeta.webUrl)) {
+          try {
+            const res = await fetch(fileMeta.nativeWebUrl || fileMeta.webUrl);
+            if (res.ok) bytes = new Uint8Array(await res.arrayBuffer());
+          } catch {
+            // handled below
+          }
+        }
       }
     }
 
-    if (!bytes || bytes.byteLength === 0) {
+    if (!nativeStreamUrl && (!bytes || bytes.byteLength === 0)) {
       notify(i18nValue.t('readerErrorDoc'), 'error');
       return;
     }
@@ -795,7 +811,6 @@ export default function App() {
       fileMeta.highlights
     );
 
-    const resolvedDocType = fileMeta.docType || inferDocTypeFromName(fileMeta.name);
     setOpenReaderTabs((prev) => {
       const existing = prev.find((tab) => tab.id === fileMeta.id);
       if (existing) {
@@ -805,7 +820,8 @@ export default function App() {
                 ...tab,
                 name: fileMeta.name,
                 docType: resolvedDocType,
-                bytes,
+                bytes: bytes || tab.bytes || null,
+                streamUrl: nativeStreamUrl || tab.streamUrl || null,
                 bookmarks: fileMeta.bookmarks || tab.bookmarks || [],
                 highlights: fileMeta.highlights || tab.highlights || [],
                 annotations: unifiedAnnotations,
@@ -825,7 +841,8 @@ export default function App() {
           name: fileMeta.name,
           path: fileMeta.path,
           docType: resolvedDocType,
-          bytes,
+          bytes: bytes || null,
+          streamUrl: nativeStreamUrl,
           pageCount: fileMeta.pageCount || 0,
           currentPage: fileMeta.lastReadPage || 1,
           bookmarks: fileMeta.bookmarks || [],
@@ -1415,10 +1432,45 @@ export default function App() {
         return;
       }
 
-      const targetWebUrl = deviceFile.webUrl || deviceFile.nativeWebUrl;
+      const targetWebUrl = toNativeStreamUrl(targetPath) || deviceFile.webUrl || deviceFile.nativeWebUrl;
       if (!targetWebUrl) {
         await openVaultRecordInReader(deviceFile);
         return;
+      }
+
+      const ext = String(
+        deviceFile.extension || deviceFile.docType || inferDocTypeFromName(deviceFile.name, 'pdf')
+      ).toLowerCase();
+      const isStarred = Boolean(targetPath && deviceFavorites[targetPath]);
+      const isMirvaDownload = Boolean(
+        deviceFile.isMirvaDownload ||
+          (typeof targetPath === 'string' && targetPath.includes('/Download/MIRVA/AhmedsPaper'))
+      );
+
+      // Zero-copy streaming path for native Android PDFs (zero Base64 / zero full-file RAM copy!)
+      if (ext === 'pdf' && isNativeAndroid()) {
+        try {
+          const saved = await savePdfToVault({
+            name: deviceFile.name,
+            path: deviceFile.relativeFolder || deviceFile.folderName || '/Device',
+            sourceType: isMirvaDownload ? 'generated' : 'device',
+            isGenerated: isMirvaDownload,
+            sourceTool: isMirvaDownload ? 'MIRVA Downloads' : null,
+            docType: 'pdf',
+            bytes: null,
+            size: Number(deviceFile.size) || 0,
+            pageCount: 1,
+            thumbnailDataUrl: '',
+            favorite: isStarred,
+            nativePath: targetPath || null,
+            nativeWebUrl: targetWebUrl,
+          });
+          await refreshVaultList();
+          await openVaultRecordInReader(saved, null);
+          return;
+        } catch {
+          // Fall through cleanly to fetch path
+        }
       }
 
       setIsImporting(true);
@@ -1433,16 +1485,19 @@ export default function App() {
           return;
         }
         const inspected = await inspectDocumentFormat(fetched);
-        if (inspected.format === 'legacy-office') {
+        const lowerName = String(deviceFile.name || '').toLowerCase();
+        const isLegacyWord = inspected.format === 'legacy-office' && lowerName.endsWith('.doc');
+        if (inspected.format === 'legacy-office' && !isLegacyWord) {
           notify(
             lang === 'en'
-              ? 'Legacy .doc/.ppt binary files cannot be opened directly. Please convert or save as .docx/.pptx/.pdf.'
-              : 'صيغ Office القديمة (.doc / .ppt) غير مدعومة مباشرة؛ يرجى حفظ الملف بصيغة .docx أو .pptx أو PDF.',
+              ? 'Legacy .ppt binary files cannot be opened directly. Please save as .pptx or .pdf first.'
+              : 'صيغة PowerPoint القديمة (.ppt) غير مدعومة مباشرة؛ يرجى حفظ الملف بصيغة .pptx أو PDF.',
             'info'
           );
           return;
         }
-        if (!inspected.ok || !['pdf', 'docx', 'pptx'].includes(inspected.format)) {
+        const resolvedFormat = isLegacyWord ? 'docx' : inspected.format;
+        if (!isLegacyWord && (!inspected.ok || !['pdf', 'docx', 'pptx'].includes(resolvedFormat))) {
           notify(i18nValue.t('securityInvalidPdfToast'), 'error');
           return;
         }
@@ -1450,17 +1505,11 @@ export default function App() {
         const bytes = new Uint8Array(await fetched.arrayBuffer());
         let pageCount = 1;
         let thumbnailDataUrl = '';
-        if (inspected.format === 'pdf') {
+        if (resolvedFormat === 'pdf') {
           const extracted = await extractPdfThumbnailAndCount(bytes);
           pageCount = extracted.pageCount;
           thumbnailDataUrl = extracted.thumbnailDataUrl;
         }
-
-        const isStarred = Boolean(targetPath && deviceFavorites[targetPath]);
-        const isMirvaDownload = Boolean(
-          deviceFile.isMirvaDownload ||
-            (typeof targetPath === 'string' && targetPath.includes('/Download/MIRVA/AhmedsPaper'))
-        );
 
         const saved = await savePdfToVault({
           name: deviceFile.name,
@@ -1468,7 +1517,7 @@ export default function App() {
           sourceType: isMirvaDownload ? 'generated' : 'device',
           isGenerated: isMirvaDownload,
           sourceTool: isMirvaDownload ? 'MIRVA Downloads' : null,
-          docType: inspected.format,
+          docType: resolvedFormat,
           bytes,
           pageCount,
           thumbnailDataUrl,
@@ -1799,37 +1848,60 @@ export default function App() {
         try {
           let firstSaved = null;
           let firstBytes = null;
-          let hasLegacyOffice = false;
+          let hasLegacyPpt = false;
 
           for (const { file, doc } of docItems) {
             const inspected = await inspectDocumentFormat(file);
-            if (inspected.format === 'legacy-office') {
-              hasLegacyOffice = true;
+            const lowerName = String(file.name || '').toLowerCase();
+            const isLegacyWord = inspected.format === 'legacy-office' && lowerName.endsWith('.doc');
+            if (inspected.format === 'legacy-office' && !isLegacyWord) {
+              hasLegacyPpt = true;
               continue;
             }
-            if (!inspected.ok || !['pdf', 'docx', 'pptx'].includes(inspected.format)) {
+            const resolvedFormat = isLegacyWord ? 'docx' : inspected.format;
+            if (!isLegacyWord && (!inspected.ok || !['pdf', 'docx', 'pptx'].includes(resolvedFormat))) {
               continue;
             }
-            const bytes = new Uint8Array(await file.arrayBuffer());
-            let pageCount = 1;
-            let thumbnailDataUrl = '';
-            if (inspected.format === 'pdf') {
-              const extracted = await extractPdfThumbnailAndCount(bytes);
-              pageCount = extracted.pageCount;
-              thumbnailDataUrl = extracted.thumbnailDataUrl;
-            }
-            const extRe = new RegExp(`\\.${inspected.format}$`, 'i');
-            const rawSafe = sanitizeFilename(file.name, `document.${inspected.format}`);
-            const safeName = extRe.test(rawSafe) ? rawSafe : `${rawSafe}.${inspected.format}`;
 
+            const streamUrl = doc.path ? toNativeStreamUrl(doc.path) || doc.webUrl : doc.webUrl;
+            const extRe = new RegExp(`\\.${resolvedFormat}$`, 'i');
+            const rawSafe = sanitizeFilename(file.name, `document.${resolvedFormat}`);
+            const safeName = isLegacyWord
+              ? rawSafe
+              : extRe.test(rawSafe)
+                ? rawSafe
+                : `${rawSafe}.${resolvedFormat}`;
+
+            if (resolvedFormat === 'pdf' && streamUrl) {
+              // Zero-copy streaming for incoming native Android PDFs
+              const saved = await savePdfToVault({
+                name: safeName,
+                path: '/External/Opened',
+                sourceType: 'external',
+                docType: 'pdf',
+                bytes: null,
+                size: Number(doc.size) || file.size || 0,
+                pageCount: 1,
+                thumbnailDataUrl: '',
+                nativePath: doc.path || null,
+                nativeWebUrl: streamUrl,
+              });
+              if (!firstSaved) {
+                firstSaved = saved;
+                firstBytes = null;
+              }
+              continue;
+            }
+
+            const bytes = new Uint8Array(await file.arrayBuffer());
             const saved = await savePdfToVault({
               name: safeName,
               path: '/External/Opened',
               sourceType: 'external',
-              docType: inspected.format,
+              docType: resolvedFormat,
               bytes,
-              pageCount,
-              thumbnailDataUrl,
+              pageCount: 1,
+              thumbnailDataUrl: '',
               nativePath: doc.path || null,
               nativeWebUrl: doc.webUrl || null,
             });
@@ -1839,11 +1911,11 @@ export default function App() {
             }
           }
 
-          if (hasLegacyOffice && !firstSaved) {
+          if (hasLegacyPpt && !firstSaved) {
             notify(
               lang === 'en'
-                ? 'Legacy .doc/.ppt binary files cannot be opened directly. Please save as .docx, .pptx, or .pdf first.'
-                : 'صيغ Office القديمة (.doc / .ppt) غير مدعومة مباشرة؛ يرجى حفظ الملف بصيغة .docx أو .pptx أو PDF.',
+                ? 'Legacy .ppt binary files cannot be opened directly. Please save as .pptx or .pdf first.'
+                : 'صيغة PowerPoint القديمة (.ppt) غير مدعومة مباشرة؛ يرجى حفظ الملف بصيغة .pptx أو PDF.',
               'info'
             );
           }
@@ -1982,7 +2054,7 @@ export default function App() {
       )
     );
     if (!fileId.startsWith('linked-') && !fileId.startsWith('quickopen-')) {
-      const updated = await saveVaultLastReadPage(fileId, pageNumber);
+      const updated = await saveVaultLastReadPage(fileId, pageNumber, totalPages);
       if (updated) {
         setVaultFiles((prev) =>
           prev.map((f) =>
@@ -2218,15 +2290,38 @@ export default function App() {
       bytes = new Uint8Array(await f.arrayBuffer());
     } else {
       bytes = await getVaultFileBytes(file.id);
+      if ((!bytes || bytes.byteLength === 0) && (file.nativeWebUrl || file.webUrl || file.nativePath)) {
+        const url = toNativeStreamUrl(file.nativePath) || file.nativeWebUrl || file.webUrl;
+        if (url) {
+          try {
+            const res = await fetch(url);
+            if (res.ok) bytes = new Uint8Array(await res.arrayBuffer());
+          } catch {
+            // ignore
+          }
+        }
+      }
     }
-    if (bytes) {
+    if (bytes && bytes.byteLength > 0) {
       triggerBrowserDownload(bytes, file.name, file.docType);
     }
   }, []);
 
-  const handleDownloadReaderTab = useCallback((tab) => {
-    if (tab?.bytes) {
+  const handleDownloadReaderTab = useCallback(async (tab) => {
+    if (tab?.bytes && tab.bytes.byteLength > 0) {
       triggerBrowserDownload(tab.bytes, tab.name, tab.docType);
+      return;
+    }
+    if (tab?.streamUrl) {
+      try {
+        const res = await fetch(tab.streamUrl);
+        if (res.ok) {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          triggerBrowserDownload(buf, tab.name, tab.docType);
+        }
+      } catch {
+        // ignore
+      }
     }
   }, []);
 
@@ -2239,8 +2334,19 @@ export default function App() {
         bytes = new Uint8Array(await f.arrayBuffer());
       } else {
         bytes = await getVaultFileBytes(file.id);
+        if ((!bytes || bytes.byteLength === 0) && (file.nativeWebUrl || file.webUrl || file.nativePath)) {
+          const url = toNativeStreamUrl(file.nativePath) || file.nativeWebUrl || file.webUrl;
+          if (url) {
+            try {
+              const res = await fetch(url);
+              if (res.ok) bytes = new Uint8Array(await res.arrayBuffer());
+            } catch {
+              // ignore
+            }
+          }
+        }
       }
-      if (!bytes) {
+      if (!bytes || bytes.byteLength === 0) {
         notify(i18nValue.t('readerErrorDoc'), 'error');
         return;
       }
@@ -2456,11 +2562,24 @@ export default function App() {
   );
 
   const handleOpenReaderTabInTool = useCallback(
-    (toolId, tab, subTab = null) => {
-      if (!tab?.bytes) return;
-      handleContinueInTool(toolId, tab.bytes, tab.name, subTab);
+    async (toolId, tab, subTab = null) => {
+      if (tab?.bytes && tab.bytes.byteLength > 0) {
+        handleContinueInTool(toolId, tab.bytes, tab.name, subTab);
+        return;
+      }
+      if (tab?.streamUrl) {
+        try {
+          const res = await fetch(tab.streamUrl);
+          if (res.ok) {
+            const buf = new Uint8Array(await res.arrayBuffer());
+            handleContinueInTool(toolId, buf, tab.name, subTab);
+          }
+        } catch {
+          notify(i18nValue.t('readerErrorDoc'), 'error');
+        }
+      }
     },
-    [handleContinueInTool]
+    [handleContinueInTool, notify, i18nValue]
   );
 
   const handleOpenCompareMode = useCallback((tab = null) => {

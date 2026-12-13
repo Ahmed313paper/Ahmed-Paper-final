@@ -206,7 +206,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
     };
     unregisterCancel = registerRenderCancel?.(cancelCurrentTask) || null;
 
-    const renderPage = async () => {
+    const renderPage = async ({ dprOverride = null, extractText = true } = {}) => {
       try {
         // Wait for any previous in-flight render task on this canvas to finish cancelling cleanly
         if (renderTaskRef.current) {
@@ -242,14 +242,17 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         const visibleCanvas = canvasRef.current;
         if (!visibleCanvas || cancelled) return;
 
-        // Adaptive DPR & strict GPU canvas pixel budget (scales down DPR at high zoom >200% to prevent blank pages on iOS/iPadOS)
+        // Two-stage adaptive DPR:
+        // Stage 1 (fast pass): 1.15x immediately during scroll/pinch
+        // Stage 2 (sharpen pass): Math.min(window.devicePixelRatio || 1.5, 2.25) 120ms after movement settles
         const mobile = isMobileViewport();
-        const rawAdaptiveDpr = getAdaptiveDevicePixelRatio(
-          typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-          typeof navigator !== 'undefined' ? navigator.deviceMemory : undefined
+        const settledTargetDpr = Math.min(
+          typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
+          2.25
         );
+        const chosenDpr = dprOverride !== null ? dprOverride : settledTargetDpr;
         const effectiveDpr =
-          zoomScale > 2.0 ? Math.max(1, rawAdaptiveDpr * (2.0 / zoomScale)) : rawAdaptiveDpr;
+          zoomScale > 2.0 ? Math.max(1.15, chosenDpr * (2.0 / zoomScale)) : chosenDpr;
         const rawRenderScale = computeHighDpiRenderScale({
           displayScale,
           zoomScale,
@@ -302,6 +305,8 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
 
         setRendered(true);
         setRenderSeq((s) => s + 1);
+
+        if (!extractText) return;
 
         // Reuse cached PDF text content when zooming so worker IPC never stalls
         let textContent = null;
@@ -371,15 +376,24 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       }
     };
 
-    // Defer high-DPI canvas redraws (~120ms) during rapid flick-scrolling, zoom, or resize;
-    // cancel cleanly if scrolled away before debounce settles.
-    const delayMs = READER_PAGE_RENDER_DEBOUNCE_MS;
+    // Stage 1: Fast 1.15x preview pass immediately when page first enters viewport
+    // Stage 2: Full-clarity sharpen pass (`Math.min(dpr || 1.5, 2.25)`) 120ms after scroll/zoom settles
+    const SETTLE_SHARPEN_MS = 120;
+    const settledTargetDpr = Math.min(
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
+      2.25
+    );
+
+    if (!renderedRef.current && settledTargetDpr > 1.2) {
+      renderPage({ dprOverride: 1.15, extractText: false });
+    }
+
     debounceTimer = window.setTimeout(() => {
       debounceTimer = 0;
       if (!cancelled) {
-        renderPage();
+        renderPage({ dprOverride: settledTargetDpr, extractText: true });
       }
-    }, delayMs);
+    }, SETTLE_SHARPEN_MS);
 
     return () => {
       if (debounceTimer) window.clearTimeout(debounceTimer);

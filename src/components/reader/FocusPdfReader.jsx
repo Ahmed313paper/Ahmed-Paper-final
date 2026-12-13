@@ -2400,9 +2400,9 @@ export default function FocusPdfReader({
     };
   }, []);
 
-  // Load PDF document whenever active tab, bytes, or entered password changes (skipped for DOCX/PPTX)
+  // Load PDF document whenever active tab, streamUrl, bytes, or entered password changes (skipped for DOCX/PPTX)
   useEffect(() => {
-    if (!activeTab?.bytes) return undefined;
+    if (!activeTab?.streamUrl && !activeTab?.bytes) return undefined;
     if (isOfficeDoc) {
       setLoading(false);
       setLoadError('');
@@ -2427,10 +2427,11 @@ export default function FocusPdfReader({
 
     const load = async () => {
       try {
-        const bytesCopy = new Uint8Array(activeTab.bytes);
+        // Zero-copy streaming for native Android file URLs; safe binary buffer otherwise
+        const pdfSource = activeTab.streamUrl || new Uint8Array(activeTab.bytes);
         const savedPass = tabPasswordRef.current[activeTab.id];
         openedDoc = await openPdfJsDocument(
-          bytesCopy,
+          pdfSource,
           savedPass ? { password: savedPass } : undefined
         );
         if (cancelled) {
@@ -2511,6 +2512,7 @@ export default function FocusPdfReader({
 
     return () => {
       cancelled = true;
+      setPdfDoc(null);
       if (openedDoc) {
         try {
           openedDoc.destroy?.();
@@ -2519,7 +2521,7 @@ export default function FocusPdfReader({
         }
       }
     };
-  }, [activeTab?.id, activeTab?.bytes, isOfficeDoc, passwordReloadKey]);
+  }, [activeTab?.id, activeTab?.streamUrl, activeTab?.bytes, isOfficeDoc, passwordReloadKey]);
 
   const handleSubmitReaderPassword = (e) => {
     e?.preventDefault?.();
@@ -2636,7 +2638,22 @@ export default function FocusPdfReader({
     return () => window.cancelAnimationFrame(rafId);
   }, [pdfDoc, pageCount, viewMode, zoom, rotation, viewportWidth, commitSettledScrollState]);
 
-  // Sync currentPage back to App & IndexedDB (debounced)
+  const flushReadingProgress = useCallback(() => {
+    const id = activeTab?.id;
+    const total = Math.max(1, Number(pageCountRef.current) || 1);
+    const page = clampPageNumber(currentPageRef.current || 1, total);
+    if (id && pageCountRef.current > 0) {
+      onPageChange?.(id, page, total);
+    }
+  }, [activeTab?.id, onPageChange]);
+
+  const handleExitReaderWithFlush = useCallback(() => {
+    autoSaveCtrlRef.current?.flushNow?.();
+    flushReadingProgress();
+    onExitReader?.();
+  }, [flushReadingProgress, onExitReader]);
+
+  // Sync currentPage back to App & IndexedDB (debounced on scroll + immediate flush on unmount)
   useEffect(() => {
     if (!activeTab?.id || !pageCount) return undefined;
     const timer = window.setTimeout(() => {
@@ -2644,6 +2661,12 @@ export default function FocusPdfReader({
     }, 260);
     return () => window.clearTimeout(timer);
   }, [activeTab?.id, currentPage, pageCount, onPageChange]);
+
+  useEffect(() => {
+    return () => {
+      flushReadingProgress();
+    };
+  }, [flushReadingProgress]);
 
   // Jump to specific page (also used by VerticalFastScroller and Outline drawer)
   const jumpToPage = useCallback(
@@ -3184,8 +3207,9 @@ export default function FocusPdfReader({
         setSelectedAnnotationId(null);
         return true;
       }
-      // Flush any debounced annotations/edits immediately before returning to Home
+      // Flush any debounced annotations/edits & exact reading progress immediately before returning to Home
       autoSaveCtrlRef.current?.flushNow?.();
+      flushReadingProgress();
       return false;
     };
     return () => {
@@ -3785,7 +3809,7 @@ export default function FocusPdfReader({
             type="button"
             onClick={() => {
               autoSaveCtrlRef.current?.flushNow?.();
-              onExitReader?.();
+              handleExitReaderWithFlush();
             }}
             data-testid="reader-exit-btn"
             aria-label={t('back')}
@@ -4485,6 +4509,7 @@ export default function FocusPdfReader({
               <PptxDocumentViewer
                 bytes={activeTab.bytes}
                 fileName={activeTab.name}
+                initialSlide={activeTab.currentPage || 1}
                 paperTone={paperTone}
                 searchQuery={searchOpen ? searchQuery : ''}
                 laserActive={laserActive}
@@ -4493,7 +4518,19 @@ export default function FocusPdfReader({
                 onToggleLaser={() => setLaserActive((v) => !v)}
                 onSelectLaserColor={setLaserColor}
                 onPageCountResolved={(n) => {
-                  if (n > 0) setPageCount(n);
+                  if (n > 0) {
+                    pageCountRef.current = n;
+                    setPageCount(n);
+                  }
+                }}
+                onSlideChange={(slide, total) => {
+                  currentPageRef.current = slide;
+                  pageCountRef.current = total;
+                  setCurrentPage(slide);
+                  setPageCount(total);
+                  if (activeTab?.id && total > 0) {
+                    onPageChange?.(activeTab.id, slide, total);
+                  }
                 }}
                 onNotify={onNotify}
               />
@@ -4568,9 +4605,9 @@ export default function FocusPdfReader({
                   {pagesToRender.map((pageNum) => {
                     const pageAnnotations = annotationsByPage.get(pageNum) || EMPTY_ANNOTATIONS;
                     const shouldRender =
-                      viewMode === 'single' ||
-                      visiblePages.has(pageNum) ||
-                      Math.abs(pageNum - currentPage) <= 2;
+                      viewMode === 'single'
+                        ? pageNum === currentPage
+                        : Math.abs(pageNum - currentPage) <= 2;
 
                     return (
                       <ReaderPageCanvas
@@ -4750,6 +4787,31 @@ export default function FocusPdfReader({
                 onSelectTone={handleSelectTone}
                 onClose={() => setToneOpen(false)}
               />
+            </div>
+          )}
+
+          {/* Physical dir="ltr" Horizontal Page Scrubber Bar (MIRVA Capacitor Principle #3) */}
+          {pageCount > 1 && (
+            <div
+              dir="ltr"
+              data-testid="reader-horizontal-scrubber"
+              className="pointer-events-auto w-full max-w-[388px] rounded-full bg-[#111114]/92 border border-white/14 backdrop-blur-xl shadow-lg px-3.5 py-1.5 flex items-center gap-2.5 text-white"
+            >
+              <span className="text-[11px] font-mono font-bold tabular-nums text-white/85 min-w-[2rem]">
+                {currentPage}
+              </span>
+              <input
+                type="range"
+                min={1}
+                max={pageCount}
+                value={Math.min(pageCount, Math.max(1, currentPage))}
+                onChange={(e) => jumpToPage(Number(e.target.value))}
+                aria-label={lang === 'ar' ? 'شريط التنقل السريع بين الصفحات' : 'Page scrubber'}
+                className="flex-1 accent-[#DC2626] h-1.5 rounded-full cursor-pointer"
+              />
+              <span className="text-[11px] font-mono font-bold tabular-nums text-white/65 min-w-[2rem] text-right">
+                {pageCount}
+              </span>
             </div>
           )}
 

@@ -382,7 +382,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
   const displayWidth = availableWidth * zoom;
 
   return (
-    <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+    <div dir="ltr" className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
       {/* Transient Zoom Percentage Badge */}
       <div
         ref={zoomBadgeRef}

@@ -51,16 +51,17 @@ function clonePdfBytesSafely(bytes) {
 }
 
 /**
- * Builds hardened PDF.js document parameters:
+ * Builds hardened PDF.js document parameters supporting both:
+ * - Zero-copy URL streaming (`Capacitor.convertFileSrc(path)` / `webUrl`) with `rangeChunkSize: 65536`
+ * - In-memory `Uint8Array` / `ArrayBuffer` binary inputs (cloned safely to prevent worker detachment)
  * - `enableScripting: false` & `isEvalSupported: false` strictly block embedded PDF JavaScript
  * - Local bundled standard fonts, CMaps, and WASM decoders (JBIG2/OpenJPEG/QCMS) for zero blank pages
  * - `useSystemFonts: true` prevents missing glyph boxes on Arabic/custom documents
  * - `isOffscreenCanvasSupported: false` on mobile/WebViews prevents blank white canvas bugs
  */
-export function buildPdfJsDocumentParams(bytes, extra = {}) {
+export function buildPdfJsDocumentParams(source, extra = {}) {
   const isMobile = isMobileOrWebViewEnv();
-  return {
-    data: clonePdfBytesSafely(bytes),
+  const baseParams = {
     standardFontDataUrl: resolveLocalAssetUrl(PDFJS_FONT_CONFIG.standardFontDataUrl),
     cMapUrl: resolveLocalAssetUrl(PDFJS_FONT_CONFIG.cMapUrl),
     wasmUrl: resolveLocalAssetUrl(PDFJS_FONT_CONFIG.wasmUrl),
@@ -69,6 +70,21 @@ export function buildPdfJsDocumentParams(bytes, extra = {}) {
     isEvalSupported: false,
     useSystemFonts: true,
     isOffscreenCanvasSupported: !isMobile,
+  };
+
+  if (typeof source === 'string' && source.trim().length > 0) {
+    return {
+      url: source,
+      disableAutoFetch: false,
+      rangeChunkSize: 65536,
+      ...baseParams,
+      ...extra,
+    };
+  }
+
+  return {
+    data: clonePdfBytesSafely(source),
+    ...baseParams,
     ...extra,
   };
 }

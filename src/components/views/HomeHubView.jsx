@@ -33,7 +33,7 @@ import { formatDisplayFilename, formatFileSize } from '../../utils/format.js';
 import { formatArabicRelativeTime } from '../../utils/storage.js';
 import { filterVaultFiles, inferDocTypeFromName, normalizeSearchString } from '../../utils/fileVault.js';
 import { playMivraChime } from '../../utils/soundService.js';
-import { vibrateSinglePulse } from '../../utils/ahmedPaperNative.ts';
+import { getNativePdfThumbnail, vibrateSinglePulse } from '../../utils/ahmedPaperNative.ts';
 import { resetAncestorUiScrollTop, shouldOpenMenuUpward } from '../../utils/homeScrollUtils.js';
 
 function normalizeDocFormat(file) {
@@ -119,10 +119,29 @@ const FileRowCard = React.memo(function FileRowCard({
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuOpenUpward, setMenuOpenUpward] = useState(false);
   const [popping, setPopping] = useState(false);
+  const [nativeThumbUrl, setNativeThumbUrl] = useState(null);
   const menuRef = useRef(null);
 
   const isDeviceOnly = file.sourceType === 'device' || file.sourceType === 'mirva-download';
   const starred = Boolean(isFavorite || file.favorite);
+  const { docType, badgeCls } = getDocTypeBadge(file);
+
+  useEffect(() => {
+    if (file.thumbnailDataUrl || docType !== 'pdf') return undefined;
+    const candidatePath =
+      file.nativePath ||
+      (typeof file.path === 'string' && file.path.startsWith('/storage/') ? file.path : null);
+    if (!candidatePath) return undefined;
+    let cancelled = false;
+    getNativePdfThumbnail(candidatePath, 240).then((url) => {
+      if (!cancelled && url) setNativeThumbUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [file.thumbnailDataUrl, file.nativePath, file.path, docType]);
+
+  const resolvedThumbnailSrc = file.thumbnailDataUrl || nativeThumbUrl || '';
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -155,7 +174,6 @@ const FileRowCard = React.memo(function FileRowCard({
     lang
   );
 
-  const { docType, badgeCls } = getDocTypeBadge(file);
   const hasPageMeta = Number(file.pageCount) > 0;
   const totalPages = Math.max(1, Number(file.pageCount) || 1);
   const readPage = Math.max(1, Math.min(totalPages, Number(file.lastReadPage) || 1));
@@ -182,9 +200,9 @@ const FileRowCard = React.memo(function FileRowCard({
           className="flex-1 min-w-0 flex items-center gap-3 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626] rounded-xl"
         >
           <div className="w-11 h-14 rounded-xl border border-[#E5E7EB] dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-[#141416] overflow-hidden flex items-center justify-center shrink-0 relative">
-            {file.thumbnailDataUrl ? (
+            {resolvedThumbnailSrc ? (
               <img
-                src={file.thumbnailDataUrl}
+                src={resolvedThumbnailSrc}
                 alt={file.name}
                 className="w-full h-full object-cover"
                 loading="lazy"
@@ -451,8 +469,26 @@ function DownloadOutputCard({
 }) {
   const { lang, isRtl, t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [nativeThumbUrl, setNativeThumbUrl] = useState(null);
   const menuRef = useRef(null);
   const { docType, badgeCls } = getDocTypeBadge(file);
+
+  useEffect(() => {
+    if (file.thumbnailDataUrl || docType !== 'pdf') return undefined;
+    const candidatePath =
+      file.nativePath ||
+      (typeof file.path === 'string' && file.path.startsWith('/storage/') ? file.path : null);
+    if (!candidatePath) return undefined;
+    let cancelled = false;
+    getNativePdfThumbnail(candidatePath, 240).then((url) => {
+      if (!cancelled && url) setNativeThumbUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [file.thumbnailDataUrl, file.nativePath, file.path, docType]);
+
+  const resolvedThumb = file.thumbnailDataUrl || nativeThumbUrl || '';
   const relDate = formatArabicRelativeTime(
     new Date(file.createdAt || file.lastModified || file.lastOpened || Date.now()).toISOString(),
     lang
@@ -489,9 +525,18 @@ function DownloadOutputCard({
         <button
           type="button"
           onClick={() => onOpenInReader?.(file)}
-          className="w-10 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] flex items-center justify-center shrink-0 relative"
+          className="w-10 h-12 rounded-xl border border-[#E5E7EB] dark:border-[#222226] bg-[#FAFAFA] dark:bg-[#141416] overflow-hidden flex items-center justify-center shrink-0 relative"
         >
-          <FileText className="w-4 h-4 text-[#DC2626]" />
+          {resolvedThumb ? (
+            <img
+              src={resolvedThumb}
+              alt={file.name}
+              className="w-full h-full object-cover"
+              loading="lazy"
+            />
+          ) : (
+            <FileText className="w-4 h-4 text-[#DC2626]" />
+          )}
           <span
             dir="ltr"
             className={`absolute bottom-0.5 right-0.5 px-1 rounded ${badgeCls} text-[8px] font-black text-white leading-tight uppercase`}

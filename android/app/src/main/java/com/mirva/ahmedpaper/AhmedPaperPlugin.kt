@@ -4,10 +4,15 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -34,6 +39,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -41,6 +47,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
+import kotlin.math.roundToInt
 
 /**
  * MIRVA — Ahmed's Paper Native Capacitor Plugin (`AhmedPaperNative`).
@@ -848,6 +855,111 @@ class AhmedPaperPlugin : Plugin() {
     }
 
     /**
+     * Renders cover thumbnail (page 0) of a local PDF file using native Android PdfRenderer
+     * on the IO executor, caches it as WebP under cacheDir/thumbnails/<sha256>.webp,
+     * and returns { thumbnailUrl, path, cached }.
+     */
+    @PluginMethod
+    fun renderPdfThumbnail(call: PluginCall) {
+        val rawPath = call.getString("path")?.trim()
+        if (rawPath.isNullOrBlank()) {
+            call.reject("Missing PDF file path")
+            return
+        }
+        val requestedWidth = (call.getInt("width") ?: 240).coerceIn(80, 720)
+
+        ioExecutor.execute {
+            try {
+                val cleanPath = rawPath.removePrefix("file://")
+                val pdfFile = File(cleanPath)
+                if (!pdfFile.exists() || !pdfFile.isFile || !pdfFile.canRead()) {
+                    call.reject("PDF file not readable: $cleanPath")
+                    return@execute
+                }
+
+                val thumbsDir = File(context.cacheDir, "thumbnails").apply { mkdirs() }
+                val cacheKey = sha256Hex("${pdfFile.absolutePath}:${pdfFile.lastModified()}:${pdfFile.length()}:$requestedWidth")
+                val cachedFile = File(thumbsDir, "$cacheKey.webp")
+
+                if (cachedFile.exists() && cachedFile.length() > 0L) {
+                    call.resolve(JSObject().apply {
+                        put("thumbnailUrl", toCapacitorWebUrl(cachedFile))
+                        put("path", cachedFile.absolutePath)
+                        put("cached", true)
+                    })
+                    return@execute
+                }
+
+                val tempFile = File(thumbsDir, "$cacheKey.tmp")
+                var bitmap: Bitmap? = null
+                try {
+                    ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PdfRenderer(pfd).use { renderer ->
+                            if (renderer.pageCount <= 0) {
+                                call.reject("PDF has no renderable pages")
+                                return@execute
+                            }
+                            renderer.openPage(0).use { page ->
+                                val srcW = maxOf(1, page.width)
+                                val srcH = maxOf(1, page.height)
+                                val targetH = maxOf(
+                                    1,
+                                    ((requestedWidth.toFloat() * srcH.toFloat()) / srcW.toFloat()).roundToInt()
+                                ).coerceAtMost(requestedWidth * 3)
+
+                                val bmp = Bitmap.createBitmap(requestedWidth, targetH, Bitmap.Config.ARGB_8888)
+                                bitmap = bmp
+                                val canvas = Canvas(bmp)
+                                canvas.drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                                val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    Bitmap.CompressFormat.WEBP_LOSSY
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    Bitmap.CompressFormat.WEBP
+                                }
+                                FileOutputStream(tempFile).use { out ->
+                                    bmp.compress(format, 80, out)
+                                    out.flush()
+                                }
+                            }
+                        }
+                    }
+
+                    if (tempFile.exists() && tempFile.length() > 0L) {
+                        if (!tempFile.renameTo(cachedFile)) {
+                            tempFile.copyTo(cachedFile, overwrite = true)
+                            tempFile.delete()
+                        }
+                    } else {
+                        tempFile.delete()
+                        call.reject("Failed to compress PDF thumbnail")
+                        return@execute
+                    }
+                } finally {
+                    try {
+                        bitmap?.recycle()
+                    } catch (_: Exception) {
+                        // ignore
+                    }
+                    if (tempFile.exists()) {
+                        tempFile.delete()
+                    }
+                }
+
+                call.resolve(JSObject().apply {
+                    put("thumbnailUrl", toCapacitorWebUrl(cachedFile))
+                    put("path", cachedFile.absolutePath)
+                    put("cached", false)
+                })
+            } catch (e: Exception) {
+                call.reject("PdfRenderer thumbnail failed: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
      * Cleanly exits or minimizes the native Android activity after JS confirms back-to-exit.
      */
     @PluginMethod
@@ -1242,6 +1354,15 @@ class AhmedPaperPlugin : Plugin() {
             counter++
         }
         return candidate
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append(String.format(Locale.ROOT, "%02x", b))
+        }
+        return sb.toString()
     }
 
     private fun toCapacitorWebUrl(file: File): String {
