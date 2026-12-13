@@ -156,7 +156,17 @@ interface AhmedPaperNativePlugin {
   ): Promise<PluginListenerHandle>;
 }
 
-const AhmedPaperNative = registerPlugin<AhmedPaperNativePlugin>('AhmedPaperNative');
+let cachedPlugin: AhmedPaperNativePlugin | null | undefined;
+
+function getNativePlugin(): AhmedPaperNativePlugin | null {
+  if (cachedPlugin !== undefined) return cachedPlugin;
+  try {
+    cachedPlugin = registerPlugin<AhmedPaperNativePlugin>('AhmedPaperNative');
+  } catch {
+    cachedPlugin = null;
+  }
+  return cachedPlugin;
+}
 
 const EMPTY_COUNTS: NativeFormatCounts = {
   pdf: 0,
@@ -205,7 +215,11 @@ export async function getNativePdfThumbnail(
   const existingPromise = nativeThumbnailInflight.get(key);
   if (existingPromise) return existingPromise;
 
-  const task = AhmedPaperNative.renderPdfThumbnail({ path: filePath, width })
+  const plugin = getNativePlugin();
+  if (!plugin) return null;
+
+  const task = Promise.resolve()
+    .then(() => plugin.renderPdfThumbnail({ path: filePath, width }))
     .then((res) => {
       const url = res?.thumbnailUrl || (res?.path ? toNativeStreamUrl(res.path) : null);
       nativeThumbnailUrlCache.set(key, url || null);
@@ -256,7 +270,9 @@ export function uint8ArrayToBase64(bytes: Uint8Array | ArrayBuffer): string {
 export async function getLaunchIntentDocument(): Promise<NativeIncomingDocument | null> {
   if (!isNativeAndroid()) return null;
   try {
-    const res = await AhmedPaperNative.getLaunchIntentDocument();
+    const plugin = getNativePlugin();
+    if (!plugin) return null;
+    const res = await plugin.getLaunchIntentDocument();
     if (!res || !res.hasDocument || !res.webUrl) return null;
     return res;
   } catch {
@@ -278,19 +294,26 @@ export function onIncomingDocument(
   let disposed = false;
   let handle: PluginListenerHandle | null = null;
 
-  AhmedPaperNative.addListener('mirva:incomingDocument', (payload) => {
-    if (!disposed) {
-      handler(payload);
-    }
-  })
-    .then((listenerHandle) => {
-      if (disposed) {
-        listenerHandle.remove().catch(() => {});
-      } else {
-        handle = listenerHandle;
-      }
-    })
-    .catch(() => {});
+  try {
+    const plugin = getNativePlugin();
+    if (!plugin) return () => {};
+    plugin
+      .addListener('mirva:incomingDocument', (payload) => {
+        if (!disposed) {
+          handler(payload);
+        }
+      })
+      .then((listenerHandle) => {
+        if (disposed) {
+          listenerHandle.remove().catch(() => {});
+        } else {
+          handle = listenerHandle;
+        }
+      })
+      .catch(() => {});
+  } catch {
+    return () => {};
+  }
 
   return () => {
     disposed = true;
@@ -327,7 +350,9 @@ export async function checkStoragePermission(): Promise<StoragePermissionResult>
     return { granted: true };
   }
   try {
-    return await AhmedPaperNative.checkStoragePermission();
+    const plugin = getNativePlugin();
+    if (!plugin) return { granted: false };
+    return await plugin.checkStoragePermission();
   } catch {
     return { granted: false };
   }
@@ -341,7 +366,9 @@ export async function requestStoragePermission(): Promise<StoragePermissionResul
     return { granted: true };
   }
   try {
-    return await AhmedPaperNative.requestStoragePermission();
+    const plugin = getNativePlugin();
+    if (!plugin) return { granted: false };
+    return await plugin.requestStoragePermission();
   } catch {
     return { granted: false };
   }
@@ -355,7 +382,11 @@ export async function scanDeviceDocuments(): Promise<DeviceDocumentsScanResult> 
     return { ...EMPTY_SCAN, counts: { ...EMPTY_COUNTS }, folders: [], files: [] };
   }
   try {
-    const res = await AhmedPaperNative.scanDeviceDocuments();
+    const plugin = getNativePlugin();
+    if (!plugin) {
+      return { ...EMPTY_SCAN, counts: { ...EMPTY_COUNTS }, folders: [], files: [] };
+    }
+    const res = await plugin.scanDeviceDocuments();
     return {
       totalFiles: Number(res?.totalFiles) || 0,
       counts: {
@@ -387,7 +418,16 @@ export async function listMirvaDownloads(): Promise<MirvaDownloadsResult> {
     };
   }
   try {
-    const res = await AhmedPaperNative.listMirvaDownloads();
+    const plugin = getNativePlugin();
+    if (!plugin) {
+      return {
+        folderPath: '/storage/emulated/0/Download/MIRVA/AhmedsPaper',
+        totalFiles: 0,
+        counts: { ...EMPTY_COUNTS },
+        files: [],
+      };
+    }
+    const res = await plugin.listMirvaDownloads();
     return {
       folderPath: res?.folderPath || '/storage/emulated/0/Download/MIRVA/AhmedsPaper',
       totalFiles: Number(res?.totalFiles) || 0,
@@ -421,9 +461,11 @@ export async function saveOutputDocument(
 ): Promise<SaveOutputDocumentResult | null> {
   if (!isNativeAndroid()) return null;
   try {
+    const plugin = getNativePlugin();
+    if (!plugin) return null;
     const base64OrTempPath =
       typeof payload === 'string' ? payload : uint8ArrayToBase64(payload);
-    return await AhmedPaperNative.saveOutputDocument({
+    return await plugin.saveOutputDocument({
       base64OrTempPath,
       fileName,
       subFolder,
@@ -442,7 +484,9 @@ export async function renameNativeFile(
 ): Promise<{ renamed: boolean; path: string; webUrl: string; name: string } | null> {
   if (!isNativeAndroid() || !path || !newName) return null;
   try {
-    return await AhmedPaperNative.renameNativeFile({ path, newName });
+    const plugin = getNativePlugin();
+    if (!plugin) return null;
+    return await plugin.renameNativeFile({ path, newName });
   } catch {
     return null;
   }
@@ -454,7 +498,9 @@ export async function renameNativeFile(
 export async function deleteNativeFile(path: string): Promise<boolean> {
   if (!isNativeAndroid() || !path) return false;
   try {
-    const res = await AhmedPaperNative.deleteNativeFile({ path });
+    const plugin = getNativePlugin();
+    if (!plugin) return false;
+    const res = await plugin.deleteNativeFile({ path });
     return Boolean(res?.deleted);
   } catch {
     return false;
@@ -471,7 +517,9 @@ export async function shareNativeFile(
 ): Promise<ShareNativeFileResult | null> {
   if (!isNativeAndroid() || !path) return null;
   try {
-    return await AhmedPaperNative.shareFile({ path, mimeType, title });
+    const plugin = getNativePlugin();
+    if (!plugin) return null;
+    return await plugin.shareFile({ path, mimeType, title });
   } catch {
     return null;
   }
@@ -483,7 +531,9 @@ export async function shareNativeFile(
 export async function vibrateSinglePulse(): Promise<VibratePulseResult> {
   if (isNativeAndroid()) {
     try {
-      return await AhmedPaperNative.vibrateOnce();
+      const plugin = getNativePlugin();
+      if (!plugin) return { vibrated: false };
+      return await plugin.vibrateOnce();
     } catch {
       return { vibrated: false };
     }
@@ -505,7 +555,9 @@ export async function vibrateSinglePulse(): Promise<VibratePulseResult> {
 export async function exitNativeApp(): Promise<boolean> {
   if (!isNativeAndroid()) return false;
   try {
-    const res = await AhmedPaperNative.exitApp();
+    const plugin = getNativePlugin();
+    if (!plugin) return false;
+    const res = await plugin.exitApp();
     return Boolean(res?.exited);
   } catch {
     return false;
@@ -518,7 +570,9 @@ export async function exitNativeApp(): Promise<boolean> {
 export async function downloadAndInstallApk(url: string, version?: string) {
   if (!isNativeAndroid()) return null;
   try {
-    return await AhmedPaperNative.downloadAndInstallApk({ url, version });
+    const plugin = getNativePlugin();
+    if (!plugin) return null;
+    return await plugin.downloadAndInstallApk({ url, version });
   } catch {
     return null;
   }
@@ -535,14 +589,21 @@ export function onApkDownloadProgress(
   }
   let disposed = false;
   let handle: PluginListenerHandle | null = null;
-  AhmedPaperNative.addListener('apkDownloadProgress', (evt) => {
-    if (!disposed) handler(evt);
-  })
-    .then((h) => {
-      if (disposed) h.remove().catch(() => {});
-      else handle = h;
-    })
-    .catch(() => {});
+  try {
+    const plugin = getNativePlugin();
+    if (!plugin) return () => {};
+    plugin
+      .addListener('apkDownloadProgress', (evt) => {
+        if (!disposed) handler(evt);
+      })
+      .then((h) => {
+        if (disposed) h.remove().catch(() => {});
+        else handle = h;
+      })
+      .catch(() => {});
+  } catch {
+    return () => {};
+  }
   return () => {
     disposed = true;
     handle?.remove().catch(() => {});
@@ -556,7 +617,9 @@ export function onApkDownloadProgress(
 export async function captureScannerPhoto(): Promise<CaptureScannerPhotoResult | null> {
   if (!isNativeAndroid()) return null;
   try {
-    return await AhmedPaperNative.captureScannerPhoto();
+    const plugin = getNativePlugin();
+    if (!plugin) return null;
+    return await plugin.captureScannerPhoto();
   } catch {
     return null;
   }
@@ -571,7 +634,9 @@ export async function clearNativeThumbnailCache(): Promise<{ cleared: boolean; d
     return { cleared: true, deletedCount: 0 };
   }
   try {
-    return await AhmedPaperNative.clearThumbnailCache();
+    const plugin = getNativePlugin();
+    if (!plugin) return { cleared: false, deletedCount: 0 };
+    return await plugin.clearThumbnailCache();
   } catch {
     return { cleared: false, deletedCount: 0 };
   }

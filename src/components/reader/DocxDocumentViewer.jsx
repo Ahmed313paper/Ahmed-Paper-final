@@ -10,7 +10,6 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import DOMPurify from 'dompurify';
-import JSZip from 'jszip';
 import { useI18n } from '../../utils/i18n.js';
 import {
   OFFICE_MAX_ZOOM,
@@ -50,6 +49,7 @@ function escapeHtmlText(str) {
  */
 async function extractDocxXmlParagraphsHtml(arrayBuffer) {
   try {
+    const { default: JSZip } = await import('jszip');
     const zip = await JSZip.loadAsync(arrayBuffer);
     const docEntry = zip.file('word/document.xml');
     if (!docEntry) return '';

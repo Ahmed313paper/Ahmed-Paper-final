@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { Trash2, StickyNote, X } from 'lucide-react';
-import { pdfjsLib } from '../../utils/pdfWorker.js';
 import { normalizeSearchString } from '../../utils/fileVault.js';
 import { findExactMatchRanges } from '../../utils/annotationEngine.js';
 import {
@@ -28,6 +27,17 @@ const TONE_CLASS = {
   dim: 'reader-tone-dim',
   'oled-dark': 'reader-tone-smart-dark',
 };
+
+function multiplyPdfTransform(m1, m2) {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
 
 let sharedMeasureCtx = null;
 function getTextMeasureContext() {
@@ -330,7 +340,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         for (let i = 0; i < items.length; i += 1) {
           const item = items[i];
           if (!item || typeof item.str !== 'string' || !item.str.trim()) continue;
-          const tx = pdfjsLib.Util.transform(displayViewport.transform, item.transform);
+          const tx = multiplyPdfTransform(displayViewport.transform, item.transform);
           const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]));
           const styleObj = styles[item.fontName] || {};
           const fontFamily = styleObj.fontFamily || 'sans-serif';

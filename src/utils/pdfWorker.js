@@ -1,26 +1,68 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import bundledWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFJS_FONT_CONFIG, buildPdfJsDocumentParams } from './pdfJsConfig.js';
 
 export { PDFJS_FONT_CONFIG, buildPdfJsDocumentParams };
 
-const LOCAL_WORKER_URL = (() => {
-  if (bundledWorkerUrl) return bundledWorkerUrl;
-  try {
-    return new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
-  } catch {
-    return '';
-  }
-})();
+let pdfJsModulePromise = null;
+let resolvedWorkerUrl = null;
 
-export function configurePdfWorker() {
-  if (LOCAL_WORKER_URL) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = LOCAL_WORKER_URL;
+async function resolveLocalWorkerUrl() {
+  if (resolvedWorkerUrl !== null) return resolvedWorkerUrl;
+  try {
+    const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+    if (workerMod?.default) {
+      resolvedWorkerUrl = workerMod.default;
+      return resolvedWorkerUrl;
+    }
+  } catch {
+    // Fall through to URL constructor fallback
+  }
+  try {
+    resolvedWorkerUrl = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
+    return resolvedWorkerUrl;
+  } catch {
+    resolvedWorkerUrl = '';
+    return '';
   }
 }
 
-// Configure local bundled worker immediately — zero external CDN dependency, works 100% offline in PWA & Capacitor APKs.
-configurePdfWorker();
+/**
+ * Dynamically lazy-loads pdfjs-dist on demand so initial app boot never executes
+ * heavy PDF worker/parser initialization on web or Android WebView.
+ */
+export async function loadPdfJs() {
+  if (!pdfJsModulePromise) {
+    pdfJsModulePromise = import('pdfjs-dist')
+      .then(async (mod) => {
+        const lib = mod?.default && typeof mod.default.getDocument === 'function' ? mod.default : mod;
+        try {
+          const workerUrl = await resolveLocalWorkerUrl();
+          if (workerUrl && lib?.GlobalWorkerOptions) {
+            lib.GlobalWorkerOptions.workerSrc = workerUrl;
+          }
+        } catch {
+          // Graceful fallback: openPdfJsDocument retries with disableWorker: true
+        }
+        return lib;
+      })
+      .catch((err) => {
+        pdfJsModulePromise = null;
+        throw err;
+      });
+  }
+  return pdfJsModulePromise;
+}
+
+export async function configurePdfWorker() {
+  try {
+    const lib = await loadPdfJs();
+    const workerUrl = await resolveLocalWorkerUrl();
+    if (workerUrl && lib?.GlobalWorkerOptions) {
+      lib.GlobalWorkerOptions.workerSrc = workerUrl;
+    }
+  } catch {
+    // Safe no-op; openPdfJsDocument handles disableWorker fallback
+  }
+}
 
 /**
  * Safely opens a PDF document with pdfjs-dist 100% locally (zero CDN):
@@ -29,6 +71,7 @@ configurePdfWorker();
  * 2) Main-thread fallback (`disableWorker: true`) if worker instantiation is restricted
  */
 export async function openPdfJsDocument(sourceOrBytes, options = {}) {
+  const pdfjsLib = await loadPdfJs();
   const extra = {};
   if (typeof options?.password === 'string' && options.password.length > 0) {
     extra.password = options.password;
@@ -41,7 +84,7 @@ export async function openPdfJsDocument(sourceOrBytes, options = {}) {
   };
 
   try {
-    configurePdfWorker();
+    await configurePdfWorker();
     const task = pdfjsLib.getDocument(buildPdfJsDocumentParams(sourceOrBytes, extra));
     return await task.promise;
   } catch (firstErr) {
@@ -104,5 +147,3 @@ export async function renderPdfPageToCanvas(pdfDoc, pageNumber, canvas, targetWi
     isLandscape: baseViewport.width > baseViewport.height,
   };
 }
-
-export { pdfjsLib };

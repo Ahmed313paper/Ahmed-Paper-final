@@ -16,8 +16,6 @@
  * - Embedded images (`<p:pic>`) resolved via slide `.rels` into Blob URLs or Data URLs
  */
 
-import JSZip from 'jszip';
-
 const EMU_PER_PT = 12700;
 const EMU_PER_PX = 9525;
 const DEFAULT_SLIDE_W_EMU = 12192000; // 16:9 widescreen (1280 px = 960 pt)
@@ -914,6 +912,7 @@ export async function openPptxDeck(bytes) {
     throw new Error('INVALID_PPTX_ARCHIVE');
   }
 
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(safeBytes);
   const presFile = zip.file('ppt/presentation.xml');
   if (!presFile) {

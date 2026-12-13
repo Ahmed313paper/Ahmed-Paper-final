@@ -4,7 +4,149 @@ import App from './App.jsx';
 import './index.css';
 import { clearStaticAppCaches } from './utils/versionUtils.js';
 
-// Capture early beforeinstallprompt events before React mounts
+function isRunningInsideNativeCapacitor() {
+  try {
+    return Boolean(window?.Capacitor?.isNativePlatform?.());
+  } catch {
+    return false;
+  }
+}
+
+async function resetAppCacheAndReload() {
+  try {
+    await clearStaticAppCaches();
+  } catch {
+    // ignore
+  }
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister().catch(() => {})));
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    window.localStorage?.removeItem('ahmeds_paper_v2_settings');
+    window.localStorage?.removeItem('mirva_ahmedpaper_update_cache_v4');
+  } catch {
+    // ignore
+  }
+  try {
+    window.location.reload();
+  } catch {
+    // ignore
+  }
+}
+
+function renderEmergencyCrashDom(errorMessage) {
+  try {
+    const rootEl = document.getElementById('root');
+    if (!rootEl || rootEl.innerHTML.trim().length > 0) return;
+    const safeMsg = String(errorMessage || 'Unexpected startup error')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .slice(0, 320);
+
+    rootEl.innerHTML = `
+      <div dir="rtl" style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#000000;color:#ffffff;font-family:system-ui,-apple-system,sans-serif;">
+        <div style="width:100%;max-width:400px;background:#111114;border:1px solid #27272A;border-radius:24px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.6);">
+          <div style="width:52px;height:52px;border-radius:16px;background:#DC2626;color:#fff;font-weight:900;font-size:24px;display:flex;align-items:center;justify-content:center;margin:0 auto 14px;">A</div>
+          <h1 style="margin:0 0 8px;font-size:18px;font-weight:800;">حدث خطأ أثناء تشغيل التطبيق</h1>
+          <p style="margin:0 0 12px;font-size:13px;color:#A1A1AA;line-height:1.6;">Ahmed's Paper • MIRVA — يرجى إعادة التحميل أو مسح الكاش المؤقت دون فقدان ملفاتك.</p>
+          <pre dir="ltr" style="margin:0 0 16px;padding:10px 12px;border-radius:12px;background:#09090B;border:1px solid #27272A;color:#F87171;font-size:11px;text-align:left;white-space:pre-wrap;word-break:break-word;">${safeMsg}</pre>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+            <button id="ap-crash-reset-btn" style="flex:1;min-width:140px;padding:11px 14px;border-radius:14px;border:none;background:#DC2626;color:#fff;font-weight:700;font-size:13px;cursor:pointer;">Reset App Cache / Reload</button>
+            <button id="ap-crash-reload-btn" style="padding:11px 16px;border-radius:14px;border:1px solid #27272A;background:#18181B;color:#fff;font-weight:700;font-size:13px;cursor:pointer;">إعادة التحميل</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById('ap-crash-reset-btn')?.addEventListener('click', () => {
+      resetAppCacheAndReload();
+    });
+    document.getElementById('ap-crash-reload-btn')?.addEventListener('click', () => {
+      window.location.reload();
+    });
+  } catch {
+    // ignore DOM fallback errors
+  }
+}
+
+class RootErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error) {
+    return {
+      hasError: true,
+      errorMessage: String(error?.message || error || 'Unknown render error'),
+    };
+  }
+
+  componentDidCatch(error, info) {
+    try {
+      console.error("[Ahmed's Paper RootErrorBoundary]", error, info?.componentStack);
+    } catch {
+      // ignore
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          dir="rtl"
+          className="min-h-dvh flex items-center justify-center p-6 bg-black text-white select-none"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-[#111114] border border-white/10 p-6 text-center shadow-2xl space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#DC2626] flex items-center justify-center text-white font-black text-2xl shadow-lg">
+              A
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-lg font-extrabold text-white">
+                حدث خطأ غير متوقع في تشغيل Ahmed&apos;s Paper
+              </h1>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                MIRVA Recovery Shield — يمكنك إعادة ضبط الكاش وإعادة التشغيل بأمان دون حذف ملفات جهازك.
+              </p>
+            </div>
+            {this.state.errorMessage && (
+              <pre
+                dir="ltr"
+                className="text-[11px] text-red-400 bg-black/70 border border-white/10 rounded-xl p-3 text-left whitespace-pre-wrap break-words max-h-32 overflow-y-auto"
+              >
+                {this.state.errorMessage}
+              </pre>
+            )}
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => resetAppCacheAndReload()}
+                className="flex-1 py-3 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold transition-colors"
+              >
+                إعادة ضبط الكاش وإعادة التشغيل • Reset Cache
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="py-3 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition-colors"
+              >
+                إعادة المحاولة
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// Capture early beforeinstallprompt events and install global crash shields before React mounts
 if (typeof window !== 'undefined') {
   if (typeof document !== 'undefined') {
     const isAppleMobile =
@@ -26,28 +168,35 @@ if (typeof window !== 'undefined') {
     if (
       e.message &&
       (e.message.includes('ResizeObserver loop') ||
-       e.message.includes('ResizeObserver loop completed with undelivered notifications'))
+        e.message.includes('ResizeObserver loop completed with undelivered notifications'))
     ) {
       e.stopImmediatePropagation();
       e.preventDefault();
+      return;
     }
+    window.setTimeout(() => {
+      renderEmergencyCrashDom(e?.error?.message || e?.message);
+    }, 50);
   });
   window.addEventListener('unhandledrejection', (e) => {
     if (
       e.reason &&
       typeof e.reason.message === 'string' &&
       (e.reason.message.includes('ResizeObserver loop') ||
-       e.reason.message.includes('ResizeObserver loop completed with undelivered notifications'))
+        e.reason.message.includes('ResizeObserver loop completed with undelivered notifications'))
     ) {
       e.preventDefault();
+      return;
     }
+    window.setTimeout(() => {
+      renderEmergencyCrashDom(e?.reason?.message || String(e?.reason || ''));
+    }, 50);
   });
 }
 
-// Register offline service worker only in production builds;
-// in dev mode, proactively clear any stale SW so Vite dep pre-bundles never mismatch.
+// Register offline service worker ONLY in web production builds (never inside native Capacitor APK).
 if ('serviceWorker' in navigator) {
-  if (import.meta.env.PROD) {
+  if (import.meta.env.PROD && !isRunningInsideNativeCapacitor()) {
     const hadController = Boolean(navigator.serviceWorker.controller);
     let isRefreshing = false;
 
@@ -104,7 +253,6 @@ if ('serviceWorker' in navigator) {
 
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController || isRefreshing) return;
-      // Never force a disruptive mid-session reload while the user has a document or secret game open
       if (window.__MIVRA_GAME_ACTIVE__) {
         window.__MIVRA_PENDING_RELOAD__ = true;
         window.__apSwUpdatePending = true;
@@ -133,7 +281,6 @@ if ('serviceWorker' in navigator) {
               return;
             }
             if (window.__apDocumentOpen) {
-              // Defer activation while reading/editing; light up silent Account update badge
               window.__apSwUpdatePending = true;
               window.dispatchEvent(new CustomEvent('ap-sw-update-available'));
               return;
@@ -156,13 +303,11 @@ if ('serviceWorker' in navigator) {
           });
 
           const checkForUpdate = () => {
-            // Avoid interrupting active document or mini-game sessions with background SW update churn
             if (window.__apDocumentOpen || window.__MIVRA_GAME_ACTIVE__) return;
             registration.update().catch(() => {});
             verifyLiveDeployedBuild(registration);
           };
 
-          // Immediately check for a fresh deployment on load, tab resume (when idle), and reconnect
           checkForUpdate();
           document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
@@ -185,8 +330,17 @@ if ('serviceWorker' in navigator) {
   }
 }
 
-createRoot(document.getElementById('root')).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  try {
+    createRoot(rootEl).render(
+      <React.StrictMode>
+        <RootErrorBoundary>
+          <App />
+        </RootErrorBoundary>
+      </React.StrictMode>
+    );
+  } catch (err) {
+    renderEmergencyCrashDom(err?.message || String(err));
+  }
+}

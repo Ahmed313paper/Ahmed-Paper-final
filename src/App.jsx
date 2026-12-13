@@ -9,7 +9,6 @@ import { InstallPromptBanner } from './components/InstallPromptBanner.jsx';
 import { DownloadCenterModal } from './components/DownloadCenterModal.jsx';
 import { UpdateBanner } from './components/UpdateBanner.jsx';
 import { GlobalDropModal } from './components/GlobalDropModal.jsx';
-import { SheetPreviewModal } from './components/SheetPreviewModal.jsx';
 import { LaserPullToRefresh } from './components/LaserPullToRefresh.jsx';
 import { SmartRightScrollbar } from './components/SmartRightScrollbar.jsx';
 import { HomeHubView } from './components/views/HomeHubView.jsx';
@@ -64,8 +63,6 @@ import {
   attachCapacitorBackButtonListener,
   resolveBackStep,
 } from './utils/navigationStack.js';
-import { openPdfJsDocument, renderPdfPageToCanvas } from './utils/pdfWorker.js';
-import { createFocusReaderSamplePdf } from './utils/samplePdfGenerator.js';
 import {
   applyMergedBackupToVault,
   assignFileToFolder,
@@ -143,6 +140,9 @@ const PdfImagesWorkspace = lazy(() =>
 const PrintPrepBookletTool = lazy(() =>
   import('./components/tools/PrintPrepBookletTool.jsx').then((m) => ({ default: m.PrintPrepBookletTool }))
 );
+const SheetPreviewModal = lazy(() =>
+  import('./components/SheetPreviewModal.jsx').then((m) => ({ default: m.SheetPreviewModal }))
+);
 
 function ToolLoadingSkeleton() {
   return (
@@ -164,6 +164,7 @@ function getSystemPrefersDark() {
 async function extractPdfThumbnailAndCount(bytes) {
   let doc = null;
   try {
+    const { openPdfJsDocument, renderPdfPageToCanvas } = await import('./utils/pdfWorker.js');
     doc = await openPdfJsDocument(new Uint8Array(bytes));
     const pageCount = doc.numPages || 1;
     let thumbnailDataUrl = '';
@@ -532,6 +533,34 @@ export default function App() {
     return () => mq.removeEventListener?.('change', listener);
   }, [settings.theme]);
 
+  const notify = useCallback((message, type = 'info', options = {}) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const durationMs =
+      typeof options?.durationMs === 'number'
+        ? options.durationMs
+        : Array.isArray(options?.actions) && options.actions.length > 0
+          ? 6500
+          : 4200;
+    setToasts((prev) => [
+      ...prev.slice(-2),
+      {
+        id,
+        message,
+        type,
+        subtext: options?.subtext || '',
+        actions: Array.isArray(options?.actions) ? options.actions : undefined,
+        testId: options?.testId || undefined,
+      },
+    ]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, durationMs);
+  }, []);
+
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
   // SnapTube-style silent background update check (~2s after startup) against Ahmed313paper/project
   const handleCheckSmartUpdates = useCallback(
     async ({ showToast = false } = {}) => {
@@ -613,34 +642,6 @@ export default function App() {
       setDeferredInstallPrompt(null);
     }
   }, [deferredInstallPrompt]);
-
-  const notify = useCallback((message, type = 'info', options = {}) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const durationMs =
-      typeof options?.durationMs === 'number'
-        ? options.durationMs
-        : Array.isArray(options?.actions) && options.actions.length > 0
-          ? 6500
-          : 4200;
-    setToasts((prev) => [
-      ...prev.slice(-2),
-      {
-        id,
-        message,
-        type,
-        subtext: options?.subtext || '',
-        actions: Array.isArray(options?.actions) ? options.actions : undefined,
-        testId: options?.testId || undefined,
-      },
-    ]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, durationMs);
-  }, []);
-
-  const dismissToast = useCallback((id) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
-  }, []);
 
   // Decoupled soft sync & silent background update check (same-origin + remote version.json + GitHub Releases)
   const checkCombinedUpdates = useCallback(async () => {
@@ -2048,6 +2049,7 @@ export default function App() {
   const handleOpenSamplePdf = useCallback(async () => {
     setIsImporting(true);
     try {
+      const { createFocusReaderSamplePdf } = await import('./utils/samplePdfGenerator.js');
       const { name, path, bytes } = await createFocusReaderSamplePdf();
       const { pageCount, thumbnailDataUrl } = await extractPdfThumbnailAndCount(bytes);
       const saved = await savePdfToVault({
@@ -3280,13 +3282,17 @@ export default function App() {
           />
 
           {/* In-App Visual Sheet Preview Modal (Safe iOS Standalone PWA Fallback & Quick Inspect) */}
-          <SheetPreviewModal
-            isOpen={Boolean(sheetPreviewState)}
-            bytes={sheetPreviewState?.bytes}
-            fileName={sheetPreviewState?.fileName}
-            pageCount={sheetPreviewState?.pageCount}
-            onClose={() => setSheetPreviewState(null)}
-          />
+          {Boolean(sheetPreviewState) && (
+            <Suspense fallback={null}>
+              <SheetPreviewModal
+                isOpen={Boolean(sheetPreviewState)}
+                bytes={sheetPreviewState?.bytes}
+                fileName={sheetPreviewState?.fileName}
+                pageCount={sheetPreviewState?.pageCount}
+                onClose={() => setSheetPreviewState(null)}
+              />
+            </Suspense>
+          )}
 
           <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 

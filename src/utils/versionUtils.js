@@ -4,9 +4,9 @@ export const APP_VERSION_BADGE = 'V4.0';
 export const APP_PUBLIC_URL = 'https://ahmed-paper.vercel.app';
 export const REMOTE_VERSION_ENDPOINT = `${APP_PUBLIC_URL}/version.json`;
 export const GITHUB_LATEST_RELEASE_URL =
-  'https://api.github.com/repos/Ahmed313paper/Ahmed-Paper-v3/releases/latest';
+  'https://api.github.com/repos/Ahmed313paper/project/releases?per_page=100';
 export const LATEST_ANDROID_APK_URL =
-  'https://github.com/Ahmed313paper/Ahmed-Paper-v3.1-/releases/download/v3.1/Ahmed.s.Paper.apk';
+  'https://github.com/Ahmed313paper/project/releases';
 export const REMOTE_VERSION_TIMEOUT_MS = 4000;
 export const PRESERVED_OCR_CACHE_RE = /tess|tesseract|ocr|traineddata/i;
 
@@ -482,13 +482,52 @@ export async function checkLatestGitHubRelease({
       return { status: 'error', hasUpdate: false, localVersion, latestTag: null, release: null };
     }
 
-    const data = await res.json();
+    const payload = await res.json();
+    let data = payload;
+    if (Array.isArray(payload)) {
+      const matching = payload.filter((rel) => {
+        if (!rel || rel.draft || rel.prerelease) return false;
+        const tag = String(rel.tag_name || '').toLowerCase();
+        const name = String(rel.name || '').toLowerCase();
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        return (
+          tag.startsWith('ahmed-paper-v') ||
+          tag.startsWith('ahmed-paper-') ||
+          tag.startsWith('ahmedpaper-v') ||
+          tag.startsWith('ahmedpaper-') ||
+          name.includes("ahmed's paper") ||
+          name.includes('ahmed paper') ||
+          name.includes('ahmedpaper') ||
+          name.includes('أحمد بيبر') ||
+          assets.some((a) => {
+            const n = String(a?.name || '').toLowerCase();
+            return n.endsWith('.apk') && (n.startsWith('ahmedpaper') || n.startsWith('ahmed-paper'));
+          })
+        );
+      });
+      if (matching.length === 0) {
+        return {
+          status: 'up-to-date',
+          hasUpdate: false,
+          localVersion,
+          latestTag: `v${localVersion}`,
+          latestVersion: localVersion,
+          downloadUrl: LATEST_ANDROID_APK_URL,
+          releaseUrl: 'https://github.com/Ahmed313paper/project/releases',
+          body: '',
+          release: null,
+        };
+      }
+      data = matching[0];
+    }
+
     const rawTag = String(data?.tag_name || data?.name || '').trim();
     if (!rawTag) {
       return { status: 'error', hasUpdate: false, localVersion, latestTag: null, release: null };
     }
 
-    const normalizedVersion = rawTag.replace(/^v/i, '');
+    const semverMatch = rawTag.match(/(\d+\.\d+\.\d+)/);
+    const normalizedVersion = semverMatch ? semverMatch[1] : rawTag.replace(/^v/i, '');
     const hasUpdate = compareSemver(normalizedVersion, localVersion) > 0;
     const apkAsset = Array.isArray(data?.assets)
       ? data.assets.find((a) => String(a?.name || '').toLowerCase().endsWith('.apk'))
@@ -501,7 +540,7 @@ export async function checkLatestGitHubRelease({
       latestTag: rawTag,
       latestVersion: normalizedVersion,
       downloadUrl: apkAsset?.browser_download_url || LATEST_ANDROID_APK_URL,
-      releaseUrl: data?.html_url || 'https://github.com/Ahmed313paper/Ahmed-Paper-v3/releases/latest',
+      releaseUrl: data?.html_url || 'https://github.com/Ahmed313paper/project/releases',
       body: String(data?.body || '').trim(),
       release: data,
     };

@@ -1,5 +1,4 @@
 import { PDFDocument, rgb } from 'pdf-lib';
-import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { Document, Packer, Paragraph, TextRun, ImageRun, AlignmentType } from 'docx';
 import PptxGenJS from 'pptxgenjs';
@@ -19,6 +18,8 @@ export function hasArabicText(text) {
  * for live preview and crisp RTL/LTR PDF pagination.
  */
 export async function parseDocxBuffer(arrayBuffer) {
+  const mammothMod = await import('mammoth');
+  const mammoth = mammothMod?.default || mammothMod;
   const htmlRes = await mammoth.convertToHtml({ arrayBuffer });
   const rawRes = await mammoth.extractRawText({ arrayBuffer });
   const html = htmlRes.value || '';

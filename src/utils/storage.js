@@ -46,8 +46,11 @@ export function loadSettings(storage) {
     const raw = store.getItem(STORAGE_KEYS.SETTINGS);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...DEFAULT_SETTINGS };
+    }
     return {
-      theme: ['dark', 'light', 'system'].includes(parsed.theme) ? parsed.theme : 'dark',
+      theme: ['oled', 'dark', 'light', 'system'].includes(parsed.theme) ? parsed.theme : 'oled',
       language: ['ar', 'en'].includes(parsed.language) ? parsed.language : 'ar',
       defaultPaperSize: ['A4', 'A3'].includes(parsed.defaultPaperSize)
         ? parsed.defaultPaperSize
@@ -62,6 +65,9 @@ export function loadSettings(storage) {
       defaultScrollMode: ['continuous', 'single'].includes(parsed.defaultScrollMode)
         ? parsed.defaultScrollMode
         : 'continuous',
+      pdfRenderQuality: ['balanced', 'high'].includes(parsed.pdfRenderQuality)
+        ? parsed.pdfRenderQuality
+        : 'balanced',
       keepScreenAwake: Boolean(parsed.keepScreenAwake),
     };
   } catch {
