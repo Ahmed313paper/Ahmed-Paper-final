@@ -123,7 +123,11 @@ import { createWakeLockController } from '../../utils/wakeLockEngine.js';
 import { useI18n } from '../../utils/i18n.js';
 import { useSaveGeneratedDocument } from '../../utils/pipelineContext.js';
 import { triggerHaptic } from '../../utils/useIsInstalledApp.js';
-import { setSystemBarsVisible, closePdfNativeSession } from '../../utils/ahmedPaperNative.ts';
+import {
+  isNativeAndroid,
+  setSystemBarsVisible,
+  closePdfNativeSession,
+} from '../../utils/ahmedPaperNative.ts';
 import {
   createPdfPageLruCache,
   createPrioritizedPdfRenderQueue,
@@ -424,9 +428,13 @@ export default function FocusPdfReader({
 
   // Lazy rendering & scroll tracking refs
   const scrollContainerRef = useRef(null);
+  const pagesSizerRef = useRef(null);
   const pagesWrapperRef = useRef(null);
   const pageRefsMap = useRef(new Map());
   const lastScrollTopRef = useRef(0);
+  const scrollMetricsRef = useRef({ scrollTop: 0, direction: 'down' });
+  const [scrollDirection, setScrollDirection] = useState('down');
+  const [baseStageSize, setBaseStageSize] = useState({ width: 0, height: 0 });
   const currentPageRef = useRef(currentPage);
   const chromeVisibleRef = useRef(chromeVisible);
   const selectionStateRef = useRef(selectionState);
@@ -443,17 +451,56 @@ export default function FocusPdfReader({
   const bottomPillVisibleRef = useRef(false);
   const isScrubbingRef = useRef(false);
   const [visiblePages, setVisiblePages] = useState(() => new Set([1, 2, 3]));
+  // Lock initial top safe-area inset once on mount so hiding Android status bar NEVER jumps top header into camera cutout
+  const [lockedTopInsetPx] = useState(() => {
+    let measured = 0;
+    if (typeof document !== 'undefined' && document.body) {
+      try {
+        const probe = document.createElement('div');
+        probe.style.position = 'fixed';
+        probe.style.top = '0';
+        probe.style.visibility = 'hidden';
+        probe.style.pointerEvents = 'none';
+        probe.style.paddingTop = 'env(safe-area-inset-top, 0px)';
+        document.body.appendChild(probe);
+        measured = Math.round(parseFloat(window.getComputedStyle(probe).paddingTop) || 0);
+        document.body.removeChild(probe);
+      } catch {
+        measured = 0;
+      }
+    }
+    return isNativeAndroid() ? Math.max(measured, 28) : measured;
+  });
   const pdfPageCacheRef = useRef(null);
   if (!pdfPageCacheRef.current) {
-    pdfPageCacheRef.current = createPdfPageLruCache({ maxFullPages: 25, maxPreviews: 160 });
+    pdfPageCacheRef.current = createPdfPageLruCache({ maxFullPages: 30, maxPreviews: 160 });
   }
   const pdfRenderQueueRef = useRef(null);
   if (!pdfRenderQueueRef.current) {
     pdfRenderQueueRef.current = createPrioritizedPdfRenderQueue({
       maxConcurrency: 2,
-      maxKeepDistance: 4,
+      maxKeepDistance: 5,
     });
   }
+
+  // Measure unscaled 1.0x pagesWrapperRef dimensions for pure GPU-transform sizer container
+  useEffect(() => {
+    const wrapper = pagesWrapperRef.current;
+    if (!wrapper || typeof ResizeObserver !== 'function') return undefined;
+    const measure = () => {
+      const w = wrapper.offsetWidth || 0;
+      const h = wrapper.offsetHeight || 0;
+      if (w > 0 && h > 0) {
+        setBaseStageSize((prev) =>
+          Math.abs(prev.width - w) > 1 || Math.abs(prev.height - h) > 1 ? { width: w, height: h } : prev
+        );
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(wrapper);
+    return () => ro.disconnect();
+  }, [pdfDoc, pageCount, viewMode, viewportWidth, isOfficeDoc]);
 
   // Keep refs synced with committed zoom, current page, chrome visibility, selection, and laser mode
   useEffect(() => {
@@ -566,25 +613,26 @@ export default function FocusPdfReader({
     const pending = pendingScrollCommitRef.current;
     const container = scrollContainerRef.current;
     const wrapper = pagesWrapperRef.current;
+    const sizer = pagesSizerRef.current;
     if (wrapper) {
-      wrapper.style.transform = '';
-      wrapper.style.willChange = '';
+      wrapper.style.transformOrigin = '0 0';
+      wrapper.style.transform = `translate3d(0px, 0px, 0) scale(${zoom})`;
     }
     if (pending && container) {
       pendingScrollCommitRef.current = null;
       let targetScrollLeft = pending.targetScrollLeft;
       let targetScrollTop = pending.targetScrollTop;
 
-      if (wrapper && pending.anchorPageNum != null && pending.pageU != null && pending.pageV != null) {
+      if ((sizer || wrapper) && pending.anchorPageNum != null && pending.pageU != null && pending.pageV != null) {
         const pageEl =
           pageRefsMap.current.get(pending.anchorPageNum) ||
           container.querySelector(`[data-page-number="${pending.anchorPageNum}"]`);
         if (pageEl) {
-          const wrapRect = wrapper.getBoundingClientRect();
+          const originRect = (sizer || wrapper).getBoundingClientRect();
           const pageRect = pageEl.getBoundingClientRect();
           if (pageRect.width > 0 && pageRect.height > 0) {
-            const pageLeftInScroll = pageRect.left - wrapRect.left;
-            const pageTopInScroll = pageRect.top - wrapRect.top;
+            const pageLeftInScroll = pageRect.left - originRect.left;
+            const pageTopInScroll = pageRect.top - originRect.top;
             const newContentX = pageLeftInScroll + pending.pageU * pageRect.width;
             const newContentY = pageTopInScroll + pending.pageV * pageRect.height;
             targetScrollLeft = Math.max(0, Math.round(newContentX - pending.focalX - (pending.panDx || 0)));
@@ -1186,8 +1234,8 @@ export default function FocusPdfReader({
     };
   }, []);
 
-  // Apply smooth 60fps GPU CSS transform to the pages wrapper during live pinch/wheel preview
-  const applyLiveGpuTransform = useCallback((tx, ty, relScale) => {
+  // Apply smooth 60fps pure GPU CSS transform (`scale` is absolute scale on permanently 1.0x pagesWrapperRef)
+  const applyLiveGpuTransform = useCallback((tx, ty, absScale) => {
     if (rafTransformRef.current) window.cancelAnimationFrame(rafTransformRef.current);
     rafTransformRef.current = window.requestAnimationFrame(() => {
       rafTransformRef.current = null;
@@ -1195,7 +1243,7 @@ export default function FocusPdfReader({
       if (!wrapper) return;
       wrapper.style.willChange = 'transform';
       wrapper.style.transformOrigin = '0 0';
-      wrapper.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${relScale.toFixed(5)})`;
+      wrapper.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${absScale.toFixed(5)})`;
     });
   }, []);
 
@@ -1217,6 +1265,7 @@ export default function FocusPdfReader({
       const prevScale = zoomRef.current;
       const container = scrollContainerRef.current;
       const wrapper = pagesWrapperRef.current;
+      const sizer = pagesSizerRef.current;
 
       if (showBadge) {
         showTransientZoomBadge(nextScale);
@@ -1224,8 +1273,8 @@ export default function FocusPdfReader({
 
       if (Math.abs(nextScale - prevScale) < 0.002) {
         if (wrapper) {
-          wrapper.style.transform = '';
-          wrapper.style.willChange = '';
+          wrapper.style.transformOrigin = '0 0';
+          wrapper.style.transform = `translate3d(0px, 0px, 0) scale(${nextScale})`;
         }
         return;
       }
@@ -1252,10 +1301,21 @@ export default function FocusPdfReader({
           })
         : { scrollLeft: 0, scrollTop: 0 };
 
-      // Clear live GPU transform and commit React layout synchronously in ONE frame (zero 1-frame snap or page jump)
+      // Pure GPU commit: update sizer + scale(nextScale) + scrollLeft/scrollTop in ONE synchronous frame
+      // (ReaderPageCanvas DOM dimensions and <img>/<canvas> textures NEVER change -> ZERO flicker!)
+      if (sizer && wrapper) {
+        const baseW = wrapper.offsetWidth || baseStageSize.width || container?.clientWidth || 0;
+        const baseH = wrapper.offsetHeight || baseStageSize.height || 0;
+        if (baseW > 0) {
+          sizer.style.width = nextScale > 1.005 ? `${Math.round(baseW * nextScale)}px` : '100%';
+        }
+        if (baseH > 0) {
+          sizer.style.height = nextScale > 1.005 ? `${Math.round(baseH * nextScale)}px` : 'auto';
+        }
+      }
       if (wrapper) {
-        wrapper.style.transform = '';
-        wrapper.style.willChange = '';
+        wrapper.style.transformOrigin = '0 0';
+        wrapper.style.transform = `translate3d(0px, 0px, 0) scale(${nextScale})`;
       }
 
       pendingScrollCommitRef.current = null;
@@ -1264,7 +1324,7 @@ export default function FocusPdfReader({
         setZoom(nextScale);
       });
 
-      if (container && wrapper) {
+      if (container && (sizer || wrapper)) {
         let targetScrollLeft = fallback.scrollLeft;
         let targetScrollTop = fallback.scrollTop;
 
@@ -1273,11 +1333,11 @@ export default function FocusPdfReader({
             pageRefsMap.current.get(anchor.anchorPageNum) ||
             container.querySelector(`[data-page-number="${anchor.anchorPageNum}"]`);
           if (pageEl) {
-            const wrapRect = wrapper.getBoundingClientRect();
+            const originRect = (sizer || wrapper).getBoundingClientRect();
             const pageRect = pageEl.getBoundingClientRect();
             if (pageRect.width > 0 && pageRect.height > 0) {
-              const pageLeftInScroll = pageRect.left - wrapRect.left;
-              const pageTopInScroll = pageRect.top - wrapRect.top;
+              const pageLeftInScroll = pageRect.left - originRect.left;
+              const pageTopInScroll = pageRect.top - originRect.top;
               const newContentX = pageLeftInScroll + anchor.pageU * pageRect.width;
               const newContentY = pageTopInScroll + anchor.pageV * pageRect.height;
               targetScrollLeft = Math.max(0, Math.round(newContentX - anchor.focalX - extraPanX));
@@ -1290,11 +1350,12 @@ export default function FocusPdfReader({
           targetScrollLeft = 0;
         }
         lastScrollTopRef.current = targetScrollTop;
+        scrollMetricsRef.current.scrollTop = targetScrollTop;
         container.scrollLeft = targetScrollLeft;
         container.scrollTop = targetScrollTop;
       }
     },
-    [captureAnchorForPoint, showTransientZoomBadge]
+    [baseStageSize.height, baseStageSize.width, captureAnchorForPoint, showTransientZoomBadge]
   );
 
   // Clear active item selection & exit PDF Edit Mode when switching to an Office document tab
@@ -2747,22 +2808,30 @@ export default function FocusPdfReader({
       buffer: 2,
     });
     const maxScroll = Math.max(0, container.scrollHeight - clientHeight);
-    const resolvedPage = resolveReaderPageAtViewport({
-      pageRefsMap: pageRefsMap.current,
-      pageCount: total,
-      viewMode: viewModeRef.current,
-      currentPage: windowPage || currentPageRef.current || 1,
-      isVirtualScroll: false,
-      scrollTop,
-      scrollHeight: container.scrollHeight,
-      clientHeight,
-      fallbackRatio: maxScroll > 0 ? scrollTop / maxScroll : 0,
-    });
+    const resolvedPage =
+      resolvePageAtViewportPoint(
+        container.getBoundingClientRect().top + clientHeight / 2,
+        container
+      ) ||
+      resolveReaderPageAtViewport({
+        pageRefsMap: pageRefsMap.current,
+        pageCount: total,
+        viewMode: viewModeRef.current,
+        currentPage: windowPage || currentPageRef.current || 1,
+        isVirtualScroll: false,
+        scrollTop,
+        scrollHeight: container.scrollHeight,
+        clientHeight,
+        fallbackRatio: maxScroll > 0 ? scrollTop / maxScroll : 0,
+      });
 
     if (resolvedPage) {
       currentPageRef.current = resolvedPage;
+      pdfRenderQueueRef.current?.setAnchorPage(resolvedPage);
       setCurrentPage((prev) => (prev !== resolvedPage ? resolvedPage : prev));
     }
+    const dir = scrollMetricsRef.current.direction;
+    setScrollDirection((prev) => (prev !== dir ? dir : prev));
     if (bottomPillTextRef.current) {
       bottomPillTextRef.current.textContent = `${currentPageRef.current || 1} / ${total}`;
     }
@@ -3003,7 +3072,7 @@ export default function FocusPdfReader({
 
         wrapper.style.willChange = 'transform';
         wrapper.style.transformOrigin = '0 0';
-        wrapper.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${relScale.toFixed(5)})`;
+        wrapper.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${curScale.toFixed(5)})`;
 
         if (rawT < 1) {
           doubleTapAnimRafRef.current = window.requestAnimationFrame(step);
@@ -3028,7 +3097,7 @@ export default function FocusPdfReader({
     };
   }, []);
 
-  // rAF-throttled passive scroll tracking (ZERO synchronous setState on scroll; commits only on settle)
+  // Zero-state-update passive scroll tracking (120ms debounced idle commit for locked 60-120fps scrolling)
   const handleCanvasScroll = useCallback(() => {
     if (scrollSettleTimerRef.current) {
       window.clearTimeout(scrollSettleTimerRef.current);
@@ -3036,7 +3105,7 @@ export default function FocusPdfReader({
     scrollSettleTimerRef.current = window.setTimeout(() => {
       scrollSettleTimerRef.current = null;
       commitSettledScrollState();
-    }, READER_SCROLL_SETTLE_MS);
+    }, 120);
 
     if (scrollRafRef.current) return;
     scrollRafRef.current = window.requestAnimationFrame(() => {
@@ -3044,22 +3113,18 @@ export default function FocusPdfReader({
       const el = scrollContainerRef.current;
       if (!el) return;
       const top = el.scrollTop;
+      const prevTop = scrollMetricsRef.current.scrollTop;
+      const signedDelta = top - prevTop;
+      if (Math.abs(signedDelta) > 2) {
+        scrollMetricsRef.current.direction = signedDelta > 0 ? 'down' : 'up';
+      }
+      scrollMetricsRef.current.scrollTop = top;
       const clientHeight = Math.max(1, el.clientHeight || 1);
       const total = Math.max(1, pageCountRef.current || 1);
 
       if (viewModeRef.current === 'continuous' && pageRefsMap.current.size > 0) {
-        const maxScroll = Math.max(0, el.scrollHeight - clientHeight);
-        const resolved = resolveReaderPageAtViewport({
-          pageRefsMap: pageRefsMap.current,
-          pageCount: total,
-          viewMode: viewModeRef.current,
-          currentPage: currentPageRef.current || 1,
-          isVirtualScroll: false,
-          scrollTop: top,
-          scrollHeight: el.scrollHeight,
-          clientHeight,
-          fallbackRatio: maxScroll > 0 ? top / maxScroll : 0,
-        });
+        const rect = el.getBoundingClientRect();
+        const resolved = resolvePageAtViewportPoint(rect.top + clientHeight / 2, el);
         if (resolved && resolved !== currentPageRef.current) {
           currentPageRef.current = resolved;
           pdfRenderQueueRef.current?.setAnchorPage(resolved);
@@ -3123,7 +3188,7 @@ export default function FocusPdfReader({
       const tx = focalX - session.anchor.contentX * liveRatio + session.anchor.startScrollLeft;
       const ty = focalY - session.anchor.contentY * liveRatio + session.anchor.startScrollTop;
 
-      applyLiveGpuTransform(tx, ty, liveRatio);
+      applyLiveGpuTransform(tx, ty, nextTarget);
       showTransientZoomBadge(nextTarget);
 
       if (wheelCommitTimerRef.current) window.clearTimeout(wheelCommitTimerRef.current);
@@ -3200,7 +3265,7 @@ export default function FocusPdfReader({
         g.lastMidX = currentMidX;
         g.lastMidY = currentMidY;
 
-        applyLiveGpuTransform(tx, ty, liveRatio);
+        applyLiveGpuTransform(tx, ty, targetZoom);
         showTransientZoomBadge(targetZoom);
       }
     };
@@ -4075,28 +4140,25 @@ export default function FocusPdfReader({
       }`}
     >
       <div className="relative z-10 flex-1 min-h-0 flex flex-col">
-      {/* XODO-STYLE OVERLAY TOP HEADER BAR (hardware-composited opacity + 8px micro-slide, zero layout shift) */}
+      {/* LOCKED-INSET GPU-COMPOSITED TOP HEADER BAR (never collapses paddingTop when status bar hides -> zero cutout jump) */}
       <header
         data-reader-floating-ui="true"
         data-testid="reader-top-bar"
         style={{
-          transition:
-            'opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1)',
+          transform: headerVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, -100%, 0)',
+          opacity: headerVisible ? 1 : 0,
+          transition: 'transform 180ms ease-out, opacity 180ms ease-out',
+          willChange: 'transform, opacity',
         }}
-        className={`fixed top-0 inset-x-0 z-[100] isolate will-change-[opacity,transform] ${
-          headerVisible
-            ? 'translate-y-0 opacity-100 pointer-events-auto'
-            : '-translate-y-2 opacity-0 pointer-events-none'
+        className={`fixed top-0 inset-x-0 z-[100] isolate ${
+          headerVisible ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
       >
         <div
           style={{
-            paddingTop: systemBarsHidden
-              ? '10px'
-              : 'calc(env(safe-area-inset-top, 0px) + 10px)',
-            transition: 'padding-top 180ms cubic-bezier(0.2, 0, 0, 1)',
+            paddingTop: `${lockedTopInsetPx + 8}px`,
           }}
-          className={`box-border h-auto min-h-[56px] pb-2.5 px-3.5 border-b flex items-center justify-between gap-2 ${
+          className={`box-border h-auto min-h-[54px] pb-2.5 px-3 border-b flex items-center justify-between gap-2 ${
             isLightBackdrop
               ? 'bg-[#FFFFFF]/95 border-slate-200 text-slate-900'
               : 'bg-[#0A0A0A]/95 border-white/10 text-white'
@@ -4800,6 +4862,7 @@ export default function FocusPdfReader({
                 laserColor={laserColor}
                 stylusOnly={palmRejectionEnabled}
                 chromeVisible={chromeVisible}
+                lockedTopInsetPx={lockedTopInsetPx}
                 onScrollAutoHide={triggerTwoStageScrollAutoHide}
                 onSingleTapToggle={toggleReaderToolbarsOnSingleTap}
                 onToggleLaser={() => setLaserActive((v) => !v)}
@@ -4818,6 +4881,7 @@ export default function FocusPdfReader({
                 laserColor={laserColor}
                 stylusOnly={palmRejectionEnabled}
                 chromeVisible={chromeVisible}
+                lockedTopInsetPx={lockedTopInsetPx}
                 onChromeVisibleChange={setChromeVisible}
                 onScrollAutoHide={triggerTwoStageScrollAutoHide}
                 onSingleTapToggle={toggleReaderToolbarsOnSingleTap}
@@ -4898,11 +4962,37 @@ export default function FocusPdfReader({
                 </div>
               ) : (
                 <div
+                  ref={pagesSizerRef}
+                  dir="ltr"
+                  style={{
+                    position: 'relative',
+                    width:
+                      zoom > 1.005 && baseStageSize.width > 0
+                        ? `${Math.round(baseStageSize.width * zoom)}px`
+                        : '100%',
+                    height:
+                      zoom > 1.005 && baseStageSize.height > 0
+                        ? `${Math.round(baseStageSize.height * zoom)}px`
+                        : 'auto',
+                    minHeight: '100%',
+                  }}
+                >
+                <div
                   ref={pagesWrapperRef}
                   dir="ltr"
                   data-testid="reader-pages-wrapper"
-                  style={{ transformOrigin: '0 0' }}
-                  className={`relative w-max min-w-full flex flex-col items-center gap-4 px-2.5 sm:px-6 pt-[calc(env(safe-area-inset-top,0px)+70px)] min-h-full ${
+                  style={{
+                    transformOrigin: '0 0',
+                    transform: `translate3d(0px, 0px, 0) scale(${zoom})`,
+                    willChange: 'transform',
+                    backfaceVisibility: 'hidden',
+                    width:
+                      zoom > 1.005 && baseStageSize.width > 0
+                        ? `${baseStageSize.width}px`
+                        : '100%',
+                    paddingTop: `${lockedTopInsetPx + 66}px`,
+                  }}
+                  className={`relative flex flex-col items-center gap-4 px-2.5 sm:px-6 min-h-full ${
                     isEditMode
                       ? 'pb-[calc(10rem+env(safe-area-inset-bottom,0px))]'
                       : 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))]'
@@ -4910,11 +5000,17 @@ export default function FocusPdfReader({
                 >
                   {pagesToRender.map((pageNum) => {
                     const pageAnnotations = annotationsByPage.get(pageNum) || EMPTY_ANNOTATIONS;
-                    const dist = Math.abs(pageNum - currentPage);
+                    const lookAhead = scrollDirection === 'down' ? 4 : 2;
+                    const lookBehind = scrollDirection === 'up' ? 4 : 2;
                     const shouldRender =
-                      viewMode === 'single' ? pageNum === currentPage : dist <= 3;
+                      viewMode === 'single'
+                        ? pageNum === currentPage
+                        : pageNum >= currentPage - lookBehind && pageNum <= currentPage + lookAhead;
                     const shouldPrefetchPreview =
-                      viewMode === 'single' ? pageNum === currentPage : dist <= 5;
+                      viewMode === 'single'
+                        ? pageNum === currentPage
+                        : pageNum >= currentPage - (lookBehind + 2) &&
+                          pageNum <= currentPage + (lookAhead + 2);
 
                     return (
                       <ReaderPageCanvas
@@ -4925,11 +5021,11 @@ export default function FocusPdfReader({
                         pageCache={pdfPageCacheRef.current}
                         renderQueue={pdfRenderQueueRef.current}
                         pageNumber={pageNum}
-                        targetWidth={pageTargetWidth}
+                        targetWidth={baseWidth}
                         baseTargetWidth={baseWidth}
                         defaultAspectRatio={defaultPageMetrics.aspectRatio}
                         defaultBaseWidth={defaultPageMetrics.baseWidth}
-                        zoomScale={zoom}
+                        zoomScale={1}
                         zoomMode={zoomMode}
                         tileRenderSpec={null}
                         rotation={rotation}
@@ -4973,6 +5069,7 @@ export default function FocusPdfReader({
                       />
                     );
                   })}
+                </div>
                 </div>
               )}
             </div>

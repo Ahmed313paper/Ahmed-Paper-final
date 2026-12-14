@@ -9,7 +9,7 @@
  *   tasks immediately when the user scrubs rapidly to a distant page.
  */
 
-export const DEFAULT_PDF_LRU_CAPACITY = 25;
+export const DEFAULT_PDF_LRU_CAPACITY = 30;
 export const DEFAULT_PREVIEW_LRU_CAPACITY = 160;
 
 export function createPdfPageLruCache({
@@ -134,7 +134,7 @@ export function createPdfPageLruCache({
  */
 export function createPrioritizedPdfRenderQueue({
   maxConcurrency = 2,
-  maxKeepDistance = 4,
+  maxKeepDistance = 5,
 } = {}) {
   let anchorPage = 1;
   let activeCount = 0;

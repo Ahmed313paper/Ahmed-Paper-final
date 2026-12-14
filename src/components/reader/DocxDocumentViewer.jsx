@@ -182,6 +182,7 @@ export function DocxDocumentViewer({
   laserColor = '#E11D48',
   stylusOnly = false,
   chromeVisible = true,
+  lockedTopInsetPx = 0,
   onScrollAutoHide,
   onSingleTapToggle,
   onToggleLaser,
@@ -469,13 +470,14 @@ export function DocxDocumentViewer({
       <div
         data-reader-floating-ui="true"
         style={{
-          transition:
-            'opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1)',
+          top: `${lockedTopInsetPx + 58}px`,
+          transform: chromeVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, -160%, 0)',
+          opacity: chromeVisible ? 1 : 0,
+          transition: 'transform 180ms ease-out, opacity 180ms ease-out',
+          willChange: 'transform, opacity',
         }}
-        className={`absolute top-[calc(env(safe-area-inset-top,0px)+66px)] inset-x-0 z-30 isolate py-1.5 px-2.5 sm:px-3 border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-2 bg-[#FFFFFF]/95 dark:bg-[#111114]/95 will-change-[opacity,transform] ${
-          chromeVisible
-            ? 'translate-y-0 opacity-100 pointer-events-auto'
-            : '-translate-y-2 opacity-0 pointer-events-none'
+        className={`absolute inset-x-0 z-30 isolate py-1.5 px-2.5 sm:px-3 border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-2 bg-[#FFFFFF]/95 dark:bg-[#111114]/95 ${
+          chromeVisible ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
       >
         <div className="flex items-center gap-1.5 shrink-0">
@@ -652,7 +654,7 @@ export function DocxDocumentViewer({
             const scaledHeight = Math.max(200, Math.ceil(rawHeight * effectiveScale));
 
             return (
-              <div className="pt-[calc(env(safe-area-inset-top,0px)+118px)]">
+              <div style={{ paddingTop: `${lockedTopInsetPx + 112}px` }}>
               <div
                 data-testid="docx-scaled-box"
                 data-fit-scale={effectiveScale.toFixed(4)}

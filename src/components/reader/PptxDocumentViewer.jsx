@@ -151,6 +151,7 @@ export function PptxDocumentViewer({
   laserColor = '#E11D48',
   stylusOnly = false,
   chromeVisible = true,
+  lockedTopInsetPx = 0,
   onChromeVisibleChange,
   onScrollAutoHide,
   onSingleTapToggle,
@@ -167,6 +168,9 @@ export function PptxDocumentViewer({
   const viewportRef = useRef(null);
   const scrollElRef = useRef(null);
   const slideCardRefs = useRef(new Map());
+  const slideCounterTextRef = useRef(null);
+  const scrollMetricsRef = useRef({ scrollTop: 0, direction: 'down' });
+  const scrollSettleTimerRef = useRef(null);
   const lastScrollTopRef = useRef(0);
   const chromeVisibleRef = useRef(chromeVisible);
   chromeVisibleRef.current = chromeVisible;
@@ -283,26 +287,22 @@ export function PptxDocumentViewer({
     };
   }, [effectiveDocKey, bytes]);
 
-  // Continuous scroll tracking + lazy slide preloading (never unmounts already-parsed slides)
+  // Zero-state-update active scroll tracking + 120ms debounced 4-slide directional lookahead
   useEffect(() => {
     if (status !== 'ready' || !deck) return undefined;
     const container = scrollElRef.current;
     if (!container) return undefined;
 
     let rafId = null;
-    const computeVisible = () => {
+    const scanViewport = ({ commitReactState = false } = {}) => {
       rafId = null;
       const cRect = container.getBoundingClientRect();
       const midY = cRect.top + cRect.height * 0.45;
       let bestSlide = currentSlideRef.current || 1;
       let bestDist = Infinity;
-      const nearSet = [];
 
       slideCardRefs.current.forEach((el, slideNum) => {
         const r = el.getBoundingClientRect();
-        if (r.bottom >= cRect.top - 900 && r.top <= cRect.bottom + 900) {
-          nearSet.push(slideNum);
-        }
         const center = r.top + r.height / 2;
         const dist = Math.abs(center - midY);
         if (dist < bestDist) {
@@ -311,35 +311,47 @@ export function PptxDocumentViewer({
         }
       });
 
-      if (nearSet.length > 0) {
-        setLoadedWindow((prev) => {
-          let changed = false;
-          for (const n of nearSet) {
-            if (!prev.has(n)) {
-              changed = true;
-              break;
-            }
-          }
-          if (!changed) return prev;
-          const next = new Set(prev);
-          nearSet.forEach((n) => next.add(n));
-          return next;
-        });
+      // Direct DOM text update for slide counter (zero React re-renders while actively scrolling)
+      if (slideCounterTextRef.current) {
+        slideCounterTextRef.current.textContent = `${bestSlide} / ${deck.slideCount}`;
       }
+      currentSlideRef.current = bestSlide;
 
-      if (bestSlide !== currentSlideRef.current) {
-        currentSlideRef.current = bestSlide;
-        setCurrentSlide(bestSlide);
-        onSlideChangeRef.current?.(bestSlide, deck.slideCount);
-      }
+      if (!commitReactState) return;
+
+      // 4-slide directional lookahead prefetch ([best-2..best+4] down, [best-4..best+2] up)
+      const dir = scrollMetricsRef.current.direction;
+      const start = Math.max(1, bestSlide - (dir === 'up' ? 4 : 2));
+      const end = Math.min(deck.slideCount, bestSlide + (dir === 'down' ? 4 : 2));
+      setLoadedWindow((prev) => {
+        let changed = false;
+        for (let s = start; s <= end; s += 1) {
+          if (!prev.has(s)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        const next = new Set(prev);
+        for (let s = start; s <= end; s += 1) next.add(s);
+        return next;
+      });
+
+      setCurrentSlide((prev) => (prev !== bestSlide ? bestSlide : prev));
+      onSlideChangeRef.current?.(bestSlide, deck.slideCount);
     };
 
     const onScroll = () => {
-      // Unified 2-Stage Full-Screen Auto-Hide (System Bars first -> App Toolbars 500ms later)
       const st = container.scrollTop || 0;
-      const delta = Math.abs(st - lastScrollTopRef.current);
+      const prevSt = scrollMetricsRef.current.scrollTop;
+      const delta = st - prevSt;
+      if (Math.abs(delta) > 2) {
+        scrollMetricsRef.current.direction = delta > 0 ? 'down' : 'up';
+      }
+      scrollMetricsRef.current.scrollTop = st;
       lastScrollTopRef.current = st;
-      if (delta > 6 && st > 12) {
+
+      if (Math.abs(delta) > 6 && st > 12) {
         if (onScrollAutoHideRef.current) {
           onScrollAutoHideRef.current();
         } else if (chromeVisibleRef.current) {
@@ -347,16 +359,26 @@ export function PptxDocumentViewer({
         }
       }
 
-      if (rafId) return;
-      rafId = window.requestAnimationFrame(computeVisible);
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(() => scanViewport({ commitReactState: false }));
+      }
+      if (scrollSettleTimerRef.current) window.clearTimeout(scrollSettleTimerRef.current);
+      scrollSettleTimerRef.current = window.setTimeout(() => {
+        scrollSettleTimerRef.current = null;
+        scanViewport({ commitReactState: true });
+      }, 120);
     };
 
     container.addEventListener('scroll', onScroll, { passive: true });
-    computeVisible();
+    scanViewport({ commitReactState: true });
 
     return () => {
       container.removeEventListener('scroll', onScroll);
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (scrollSettleTimerRef.current) {
+        window.clearTimeout(scrollSettleTimerRef.current);
+        scrollSettleTimerRef.current = null;
+      }
     };
   }, [status, deck]);
 
@@ -469,17 +491,18 @@ export function PptxDocumentViewer({
         data-reader-floating-ui="true"
         data-testid="pptx-top-toolbar"
         style={{
-          transition:
-            'opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1)',
+          top: `${lockedTopInsetPx + 58}px`,
+          transform: isHeaderShown ? 'translate3d(0, 0, 0)' : 'translate3d(0, -160%, 0)',
+          opacity: isHeaderShown ? 1 : 0,
+          transition: 'transform 180ms ease-out, opacity 180ms ease-out',
+          willChange: 'transform, opacity',
         }}
-        className={`absolute top-[calc(env(safe-area-inset-top,0px)+66px)] inset-x-0 z-30 isolate select-none py-1.5 border-b border-white/10 flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 bg-[#111114]/95 text-white will-change-[opacity,transform] ${
-          isHeaderShown
-            ? 'translate-y-0 opacity-100 pointer-events-auto'
-            : '-translate-y-2 opacity-0 pointer-events-none'
+        className={`absolute inset-x-0 z-30 isolate select-none py-1.5 border-b border-white/10 flex items-center justify-between gap-2 px-2.5 sm:px-3 bg-[#111114]/95 text-white ${
+          isHeaderShown ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
       >
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <span className="px-2 py-0.5 rounded-md bg-[#EA580C]/20 text-[#FB923C] text-[10px] font-extrabold tracking-wide whitespace-nowrap">
+          <span className="shrink-0 px-2 py-0.5 rounded-md bg-[#EA580C]/20 text-[#FB923C] text-[10px] font-extrabold tracking-wide whitespace-nowrap">
             PPTX
           </span>
           {deck && (
@@ -487,31 +510,31 @@ export function PptxDocumentViewer({
               type="button"
               onClick={() => setNavigatorOpen(true)}
               data-testid="pptx-slide-grid-btn"
-              className="h-7 px-2.5 rounded-lg border border-white/15 hover:border-[#DC2626] inline-flex items-center gap-1.5 text-xs font-mono font-bold tabular-nums text-white/90 transition-colors"
+              className="shrink-0 h-7 px-2.5 rounded-lg border border-white/15 hover:border-[#DC2626] inline-flex items-center gap-1.5 text-xs font-mono font-bold tabular-nums text-white/90 transition-colors"
             >
-              <LayoutGrid className="w-3.5 h-3.5 text-[#FB923C]" />
-              <span dir="ltr">
+              <LayoutGrid className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
+              <span ref={slideCounterTextRef} dir="ltr" className="shrink-0">
                 {currentSlide} / {deck.slideCount}
               </span>
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             disabled={zoom <= OFFICE_MIN_ZOOM + 0.01}
             onClick={() => viewportRef.current?.stepZoom(-0.25)}
             aria-label={isEn ? 'Zoom Out' : 'تصغير'}
             data-testid="pptx-zoom-out-btn"
-            className="hidden sm:inline-flex w-8 h-8 rounded-lg border border-white/15 items-center justify-center disabled:opacity-35"
+            className="hidden sm:inline-flex shrink-0 w-8 h-8 rounded-lg border border-white/15 items-center justify-center disabled:opacity-35"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
           <span
             dir="ltr"
             data-testid="pptx-zoom-label"
-            className="text-[11px] font-mono font-bold tabular-nums min-w-[2.5rem] sm:min-w-[2.75rem] whitespace-nowrap text-center text-white/90"
+            className="shrink-0 text-[11px] font-mono font-bold tabular-nums min-w-[2.5rem] sm:min-w-[2.75rem] whitespace-nowrap text-center text-white/90"
           >
             {Math.round(zoom * 100)}%
           </span>
@@ -521,7 +544,7 @@ export function PptxDocumentViewer({
             onClick={() => viewportRef.current?.stepZoom(0.25)}
             aria-label={isEn ? 'Zoom In' : 'تكبير'}
             data-testid="pptx-zoom-in-btn"
-            className="hidden sm:inline-flex w-8 h-8 rounded-lg border border-white/15 items-center justify-center disabled:opacity-35"
+            className="hidden sm:inline-flex shrink-0 w-8 h-8 rounded-lg border border-white/15 items-center justify-center disabled:opacity-35"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
@@ -531,7 +554,7 @@ export function PptxDocumentViewer({
             disabled={status !== 'ready' || Boolean(exportProgress)}
             onClick={handleSaveAsPdf}
             data-testid="pptx-export-pdf-btn"
-            className="h-7 sm:h-8 px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
+            className="shrink-0 h-7 sm:h-8 px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
           >
             {exportProgress ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -639,7 +662,8 @@ export function PptxDocumentViewer({
               return (
                 <div
                   data-testid="pptx-vertical-stack"
-                  className="flex flex-col items-center gap-4 pt-[calc(env(safe-area-inset-top,0px)+118px)] pb-8"
+                  style={{ paddingTop: `${lockedTopInsetPx + 112}px` }}
+                  className="flex flex-col items-center gap-4 pb-8"
                 >
                   {slideNumbers.map((slideNum) => (
                     <PptxVerticalPageCard

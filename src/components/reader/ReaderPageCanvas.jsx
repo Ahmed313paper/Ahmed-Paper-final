@@ -106,9 +106,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
   const wrapperRef = useRef(null);
   const surfaceRef = useRef(null);
   const canvasRef = useRef(null);
-  const hiResCanvasRef = useRef(null);
   const renderTaskRef = useRef(null);
-  const hiResTaskRef = useRef(null);
   const cachedTextRef = useRef({ pdfDoc: null, pageNumber: 0, textContent: null, baseWidth: 0, effectiveRotation: 0 });
   const longPressTimerRef = useRef(null);
   const longPressOriginRef = useRef(null);
@@ -119,22 +117,29 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
     Math.round(baseTargetWidth > 0 ? baseTargetWidth : targetWidth / Math.max(0.1, zoomScale || 1))
   );
 
+  // Unified crisp single-texture width (~85KB WebP, <3MB for 30-page LRU, sharp at both 100% and 220% zoom)
+  const unifiedTextureWidth = Math.max(
+    480,
+    Math.min(
+      Math.round(
+        stableBaseWidth *
+          Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5, 2.0) *
+          1.35
+      ),
+      1500
+    )
+  );
+
   const pageCacheKey = `${docKey || nativePath || 'pdf'}::p${pageNumber}::r${rotation}`;
   const [nativeFailed, setNativeFailed] = useState(false);
   const useNativeEngine = Boolean(isNativeAndroid() && nativePath && rotation === 0 && !nativeFailed);
 
   const [previewUrl, setPreviewUrl] = useState(() => pageCache?.getPreview(pageCacheKey)?.url || null);
   const [lruFullUrl, setLruFullUrl] = useState(() => pageCache?.getFull(pageCacheKey)?.url || null);
-  const [nativeHiResUrl, setNativeHiResUrl] = useState(null);
-  const [nativeHiResVisible, setNativeHiResVisible] = useState(false);
-  const hiResTeardownTimerRef = useRef(null);
-  const canvasHiResTeardownTimerRef = useRef(null);
 
   // Sync instant 0ms LRU snapshots whenever document/page/rotation key changes
   useEffect(() => {
     setNativeFailed(false);
-    setNativeHiResUrl(null);
-    setNativeHiResVisible(false);
     setPreviewUrl(pageCache?.getPreview(pageCacheKey)?.url || null);
     setLruFullUrl(pageCache?.getFull(pageCacheKey)?.url || null);
   }, [pageCacheKey, pageCache]);
@@ -183,7 +188,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
     if (editMode) setActiveNoteHighlight(null);
   }, [editMode]);
 
-  // V3.0 Part 3B — Aggressive off-screen & unmount Canvas RAM/GPU backing-store release
+  // Release off-screen PDF.js canvas backing store cleanly (LRU snapshots stay alive in 30-page cache)
   const releaseCanvasMemory = () => {
     if (renderTaskRef.current) {
       try {
@@ -193,31 +198,15 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       }
       renderTaskRef.current = null;
     }
-    if (hiResTaskRef.current) {
-      try {
-        hiResTaskRef.current.cancel();
-      } catch {
-        // ignore
-      }
-      hiResTaskRef.current = null;
-    }
     const canvas = canvasRef.current;
     if (canvas) {
       canvas.width = 0;
       canvas.height = 0;
     }
-    const hiResCanvas = hiResCanvasRef.current;
-    if (hiResCanvas) {
-      hiResCanvas.style.opacity = '0';
-      hiResCanvas.width = 0;
-      hiResCanvas.height = 0;
-    }
   };
 
   useEffect(() => {
     return () => {
-      if (hiResTeardownTimerRef.current) window.clearTimeout(hiResTeardownTimerRef.current);
-      if (canvasHiResTeardownTimerRef.current) window.clearTimeout(canvasHiResTeardownTimerRef.current);
       releaseCanvasMemory();
     };
   }, []);
@@ -225,7 +214,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
   const renderedRef = useRef(false);
   renderedRef.current = rendered;
 
-  // LAYER 0 (Native Android C++ PDFium): Instant 220px Low-Res Preview Underlay (zero blank gray boxes)
+  // LAYER 0 (Native Android C++ PDFium): Instant 220px GPU-predecoded Preview Underlay (zero gray boxes)
   useEffect(() => {
     if (!useNativeEngine || (!shouldPrefetchPreview && !shouldRender)) return undefined;
     const cachedPrev = pageCache?.getPreview(pageCacheKey);
@@ -242,8 +231,15 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         width: 220,
         quality: 60,
       });
+      if (cancelled || !res?.pageUrl) return;
+      try {
+        const pre = new Image();
+        pre.src = res.pageUrl;
+        if (typeof pre.decode === 'function') await pre.decode();
+      } catch {
+        // ignore decode warning
+      }
       if (cancelled) return;
-      if (!res?.pageUrl) return;
       pageCache?.setPreview(pageCacheKey, { url: res.pageUrl, isObjectUrl: false });
       setPreviewUrl(res.pageUrl);
     };
@@ -264,8 +260,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
     };
   }, [useNativeEngine, nativePath, pageNumber, pageCacheKey, pageCache, renderQueue, shouldPrefetchPreview, shouldRender]);
 
-  // LAYER A (Native Android C++ PDFium): Full 1.0x Base Page Image backed by 25-Page LRU Cache
-  // Permanently mounted and NEVER resized or wiped during zoom transitions.
+  // SINGLE UNIFIED TEXTURE (Native Android C++ PDFium): 30-Page LRU Cached WebP (sharp at 100% & 220%, zero zoom swaps!)
   useEffect(() => {
     if (!useNativeEngine || !shouldRender) return undefined;
     const cachedFull = pageCache?.getFull(pageCacheKey);
@@ -276,23 +271,20 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
     }
 
     let cancelled = false;
-    const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5, 2.2);
-    const nativeBaseWidth = Math.max(480, Math.min(1440, Math.round(stableBaseWidth * dpr)));
 
     const runBase = async () => {
       const res = await renderPdfPageNative({
         path: nativePath,
         pageIndex: pageNumber - 1,
-        width: nativeBaseWidth,
+        width: unifiedTextureWidth,
         quality: 85,
       });
       if (cancelled) return;
       if (!res?.pageUrl) {
-        // Fallback seamlessly to PDF.js canvas (e.g. password-protected PDF)
         setNativeFailed(true);
         return;
       }
-      // Pre-decode off main paint path so there is zero partial-scanline flash
+      // GPU texture pre-decode off-screen before swapping into visible <img> (eliminates gray flashes)
       try {
         const pre = new Image();
         pre.src = res.pageUrl;
@@ -311,7 +303,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       }
       pageCache?.setFull(pageCacheKey, {
         url: res.pageUrl,
-        width: nativeBaseWidth,
+        width: unifiedTextureWidth,
         isObjectUrl: false,
       });
       setLruFullUrl(res.pageUrl);
@@ -321,7 +313,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
 
     if (renderQueue) {
       renderQueue.enqueue({
-        key: `${pageCacheKey}::base::${nativeBaseWidth}`,
+        key: `${pageCacheKey}::base::${unifiedTextureWidth}`,
         pageNumber,
         tier: 'base',
         run: runBase,
@@ -333,7 +325,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
     return () => {
       cancelled = true;
     };
-  }, [useNativeEngine, nativePath, pageNumber, stableBaseWidth, pageCacheKey, pageCache, renderQueue, shouldRender, renderEpoch]);
+  }, [useNativeEngine, nativePath, pageNumber, unifiedTextureWidth, pageCacheKey, pageCache, renderQueue, shouldRender, renderEpoch]);
 
   // Native Android Selectable Text Layer & Search Extraction (lightweight, zero canvas pixel rendering)
   useEffect(() => {
@@ -416,91 +408,12 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
     };
   }, [useNativeEngine, pdfDoc, pageNumber, stableBaseWidth, rotation, shouldRender]);
 
-  // LAYER B (Native Android C++ PDFium): High-Res 2.2x Overlay with Zero-Flicker Reverse-Order Teardown
-  useEffect(() => {
-    if (hiResTeardownTimerRef.current) {
-      window.clearTimeout(hiResTeardownTimerRef.current);
-      hiResTeardownTimerRef.current = null;
-    }
-
-    if (!useNativeEngine) return undefined;
-
-    if (!shouldRender || zoomScale <= 1.05) {
-      // Reverse-order teardown: wait 1 frame so already-painted 1.0x Layer A is composited underneath,
-      // smoothly fade out Layer B over 140ms, and ONLY THEN release Layer B URL (zero flicker!)
-      if (nativeHiResUrl) {
-        const rafId = window.requestAnimationFrame(() => {
-          setNativeHiResVisible(false);
-          hiResTeardownTimerRef.current = window.setTimeout(() => {
-            hiResTeardownTimerRef.current = null;
-            setNativeHiResUrl(null);
-          }, 160);
-        });
-        return () => window.cancelAnimationFrame(rafId);
-      }
-      return undefined;
-    }
-
-    let cancelled = false;
-    const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5, 2.2);
-    const targetHiResWidth = Math.max(
-      960,
-      Math.min(2800, Math.round(stableBaseWidth * dpr * Math.min(zoomScale, 2.2)))
-    );
-
-    const timer = window.setTimeout(() => {
-      const runHiRes = async () => {
-        const res = await renderPdfPageNative({
-          path: nativePath,
-          pageIndex: pageNumber - 1,
-          width: targetHiResWidth,
-          quality: 85,
-        });
-        if (cancelled || !res?.pageUrl || zoomScale <= 1.05) return;
-        try {
-          const pre = new Image();
-          pre.src = res.pageUrl;
-          if (typeof pre.decode === 'function') {
-            await pre.decode();
-          }
-        } catch {
-          // ignore
-        }
-        if (cancelled || zoomScale <= 1.05) return;
-        setNativeHiResUrl(res.pageUrl);
-        window.requestAnimationFrame(() => {
-          if (!cancelled && zoomScale > 1.05) {
-            setNativeHiResVisible(true);
-          }
-        });
-      };
-
-      if (renderQueue) {
-        renderQueue.enqueue({
-          key: `${pageCacheKey}::hires::${targetHiResWidth}`,
-          pageNumber,
-          tier: 'hires',
-          run: runHiRes,
-        });
-      } else {
-        runHiRes();
-      }
-    }, 120);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [useNativeEngine, nativePath, pageNumber, stableBaseWidth, zoomScale, shouldRender, pageCacheKey, renderQueue]);
-
-  // LAYER A (Web / iOS / PDF.js Fallback) — Base 1.0x GPU-Scaled Canvas + 25-Page LRU Snapshot
-  // Intentionally independent of `zoomScale` and `targetWidth` so the 1.0x canvas stays intact
-  // and is NEVER cleared or resized while zooming.
+  // SINGLE UNIFIED TEXTURE (Web / iOS / PDF.js Fallback) — Rendered ONCE at unified crisp resolution
+  // Stored in 30-page WebP Blob LRU cache and NEVER re-rendered or resized during zoom!
   useEffect(() => {
     if (useNativeEngine) return undefined;
     if (!pdfDoc || !shouldRender) {
       releaseCanvasMemory();
-      // Keep rendered=true if we have a cached 25-page LRU snapshot so scrolling back shows 0ms image!
       const hasCached = Boolean(pageCache?.getFull(pageCacheKey)?.url);
       setRendered(hasCached);
       setTextItems([]);
@@ -559,14 +472,13 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         if (!visibleCanvas || cancelled) return;
 
         const mobile = isMobileViewport();
-        const settledBaseDpr = Math.min(
-          typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
-          2.5
-        );
-        const chosenDpr = dprOverride !== null ? dprOverride : settledBaseDpr;
-        const desiredScale = baseDisplayScale * chosenDpr;
-        const maxEdge = mobile ? 2600 : 4096;
-        const maxArea = mobile ? 5_500_000 : 12_000_000;
+        // Unified single-texture pixel target (<= 1500px wide): sharp at both 100% and 220% zoom, zero re-render on zoom
+        const targetPixelW = dprOverride !== null
+          ? Math.max(360, Math.round(stableBaseWidth * dprOverride))
+          : unifiedTextureWidth;
+        const desiredScale = Math.max(0.25, targetPixelW / nextBaseWidth);
+        const maxEdge = mobile ? 2400 : 3200;
+        const maxArea = mobile ? 4_200_000 : 8_000_000;
         let renderScale = Math.max(0.1, desiredScale);
         const maxEdgeScale = maxEdge / Math.max(baseViewport.width, baseViewport.height);
         if (renderScale > maxEdgeScale) renderScale = maxEdgeScale;
@@ -602,14 +514,24 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
           if (visibleCtx) {
             visibleCtx.drawImage(offscreen, 0, 0);
           }
-          // Save lightweight WebP/JPEG snapshot into 25-page LRU cache & 220px preview cache
-          // so back-and-forth scrolling renders in 0ms with zero blank gray boxes even on Web/iOS
+          // Save WebP Blob URL into 30-page LRU cache and pre-decode off-screen for 0ms repeat scrolling
           if (extractText && pageCache && typeof targetVisible.toBlob === 'function') {
             try {
               targetVisible.toBlob(
-                (blob) => {
+                async (blob) => {
                   if (!blob || cancelled) return;
                   const objUrl = URL.createObjectURL(blob);
+                  try {
+                    const pre = new Image();
+                    pre.src = objUrl;
+                    if (typeof pre.decode === 'function') await pre.decode();
+                  } catch {
+                    // ignore
+                  }
+                  if (cancelled) {
+                    URL.revokeObjectURL(objUrl);
+                    return;
+                  }
                   pageCache.setFull(pageCacheKey, {
                     url: objUrl,
                     width: targetVisible.width,
@@ -622,7 +544,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
                   }
                 },
                 'image/webp',
-                0.82
+                0.84
               );
             } catch {
               // ignore toBlob errors on restricted canvases
@@ -711,20 +633,17 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       }
     };
 
-    const SETTLE_BASE_MS = 80;
-    const settledBaseDpr = Math.min(
-      typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
-      2.5
-    );
+    const SETTLE_BASE_MS = 60;
+    const hasCachedImg = Boolean(pageCache?.getFull(pageCacheKey)?.url);
 
-    if (!renderedRef.current && settledBaseDpr > 1.35) {
-      renderBaseLayer({ dprOverride: 1.35, extractText: false });
+    if (!renderedRef.current && !hasCachedImg) {
+      renderBaseLayer({ dprOverride: 1.0, extractText: false });
     }
 
     debounceTimer = window.setTimeout(() => {
       debounceTimer = 0;
       if (!cancelled) {
-        renderBaseLayer({ dprOverride: settledBaseDpr, extractText: true });
+        renderBaseLayer({ dprOverride: null, extractText: true });
       }
     }, SETTLE_BASE_MS);
 
@@ -733,210 +652,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       cancelCurrentTask();
       unregisterCancel?.();
     };
-  }, [useNativeEngine, pdfDoc, pageNumber, stableBaseWidth, rotation, shouldRender, renderEpoch, registerRenderCancel, pageCache, pageCacheKey]);
-
-  // LAYER B (Web / iOS / PDF.js Fallback) — High-Resolution Sharp Overlay with Reverse-Order Teardown
-  // Renders ONLY when `zoomScale > 1.05` for visible pages; stays `opacity: 0` until
-  // `page.render().promise` resolves completely, then fades in smoothly with zero flicker.
-  // On zoom-out back to 1.0x, keeps Layer B painted for 1 frame and fades it out smoothly over 140ms
-  // BEFORE disposing its buffer, revealing the already-painted 1.0x Layer A underneath (zero flicker!).
-  useEffect(() => {
-    if (canvasHiResTeardownTimerRef.current) {
-      window.clearTimeout(canvasHiResTeardownTimerRef.current);
-      canvasHiResTeardownTimerRef.current = null;
-    }
-
-    if (useNativeEngine) return undefined;
-
-    const clearHiResOverlayImmediate = () => {
-      if (hiResTaskRef.current) {
-        try {
-          hiResTaskRef.current.cancel();
-        } catch {
-          // ignore
-        }
-        hiResTaskRef.current = null;
-      }
-      const hiResCanvas = hiResCanvasRef.current;
-      if (hiResCanvas) {
-        hiResCanvas.style.opacity = '0';
-        hiResCanvas.width = 0;
-        hiResCanvas.height = 0;
-      }
-    };
-
-    if (!pdfDoc || !shouldRender || !rendered) {
-      clearHiResOverlayImmediate();
-      return undefined;
-    }
-
-    if (zoomScale <= 1.05) {
-      if (hiResTaskRef.current) {
-        try {
-          hiResTaskRef.current.cancel();
-        } catch {
-          // ignore
-        }
-        hiResTaskRef.current = null;
-      }
-      const hiResCanvas = hiResCanvasRef.current;
-      if (hiResCanvas && hiResCanvas.width > 0) {
-        // Reverse-order teardown: keep Layer B visible until 1.0x layout is composited, then fade out & dispose
-        const rafId = window.requestAnimationFrame(() => {
-          if (hiResCanvasRef.current) {
-            hiResCanvasRef.current.style.opacity = '0';
-          }
-          canvasHiResTeardownTimerRef.current = window.setTimeout(() => {
-            canvasHiResTeardownTimerRef.current = null;
-            if (hiResCanvasRef.current) {
-              hiResCanvasRef.current.width = 0;
-              hiResCanvasRef.current.height = 0;
-            }
-          }, 160);
-        });
-        return () => window.cancelAnimationFrame(rafId);
-      }
-      return undefined;
-    }
-
-    let cancelled = false;
-    let hiResOffscreen = null;
-    let settleTimer = 0;
-
-    // Hide stale Layer B immediately so Layer A provides soft GPU-scaled preview during motion
-    if (hiResCanvasRef.current) {
-      hiResCanvasRef.current.style.opacity = '0';
-    }
-
-    const cancelHiRes = () => {
-      cancelled = true;
-      if (settleTimer) {
-        window.clearTimeout(settleTimer);
-        settleTimer = 0;
-      }
-      if (hiResTaskRef.current) {
-        try {
-          hiResTaskRef.current.cancel();
-        } catch {
-          // ignore
-        }
-        hiResTaskRef.current = null;
-      }
-    };
-    const unregisterHiResCancel = registerTileCancel?.(cancelHiRes) || null;
-
-    const renderHiResOverlay = async () => {
-      try {
-        if (hiResTaskRef.current) {
-          const prevTask = hiResTaskRef.current;
-          hiResTaskRef.current = null;
-          try {
-            prevTask.cancel();
-            await prevTask.promise;
-          } catch {
-            // expected RenderingCancelledException
-          }
-        }
-        if (cancelled) return;
-
-        const page = await pdfDoc.getPage(pageNumber);
-        if (cancelled) return;
-
-        const effectiveRotation = (((page.rotate || 0) + (rotation || 0)) % 360 + 360) % 360;
-        const baseViewport = page.getViewport({ scale: 1, rotation: effectiveRotation });
-        const nextBaseWidth = Math.max(1, baseViewport.width);
-        const baseDisplayScale = Math.max(0.25, stableBaseWidth / nextBaseWidth);
-
-        const mobile = isMobileViewport();
-        // Crisp High-DPR formula: min(dpr || 1.5, 2.5) * min(zoom, 2.2) with safe mobile/desktop GPU ceilings
-        const baseDpr = Math.min(
-          typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
-          2.5
-        );
-        const targetDPR = baseDpr * Math.min(zoomScale, 2.2);
-        const desiredScale = baseDisplayScale * targetDPR;
-        const maxEdge = mobile ? 3200 : 4096;
-        const maxArea = mobile ? 7_500_000 : 12_000_000;
-        let renderScale = Math.max(0.1, desiredScale);
-        const maxEdgeScale = maxEdge / Math.max(baseViewport.width, baseViewport.height);
-        if (renderScale > maxEdgeScale) renderScale = maxEdgeScale;
-        const areaAtScale = baseViewport.width * renderScale * (baseViewport.height * renderScale);
-        if (areaAtScale > maxArea) renderScale *= Math.sqrt(maxArea / areaAtScale);
-        const pixelWidth = Math.max(1, Math.floor(baseViewport.width * renderScale));
-        const pixelHeight = Math.max(1, Math.floor(baseViewport.height * renderScale));
-        const renderViewport = page.getViewport({ scale: renderScale, rotation: effectiveRotation });
-
-        hiResOffscreen = document.createElement('canvas');
-        hiResOffscreen.width = Math.max(1, Math.min(pixelWidth, Math.round(renderViewport.width)));
-        hiResOffscreen.height = Math.max(1, Math.min(pixelHeight, Math.round(renderViewport.height)));
-
-        const hiCtx = hiResOffscreen.getContext('2d', { alpha: false });
-        if (!hiCtx) return;
-        hiCtx.direction = 'ltr';
-        hiCtx.fillStyle = '#FFFFFF';
-        hiCtx.fillRect(0, 0, hiResOffscreen.width, hiResOffscreen.height);
-
-        const task = page.render({ canvasContext: hiCtx, viewport: renderViewport });
-        hiResTaskRef.current = task;
-        await task.promise;
-        if (hiResTaskRef.current === task) {
-          hiResTaskRef.current = null;
-        }
-        if (cancelled || zoomScale <= 1.05) return;
-
-        const targetHiRes = hiResCanvasRef.current;
-        if (targetHiRes) {
-          targetHiRes.style.opacity = '0';
-          targetHiRes.width = hiResOffscreen.width;
-          targetHiRes.height = hiResOffscreen.height;
-          const visibleHiCtx = targetHiRes.getContext('2d', { alpha: false });
-          if (visibleHiCtx) {
-            visibleHiCtx.drawImage(hiResOffscreen, 0, 0);
-          }
-          // Zero-flicker swap: fade Layer B in smoothly over intact Layer A
-          window.requestAnimationFrame(() => {
-            if (!cancelled && hiResCanvasRef.current && zoomScale > 1.05) {
-              hiResCanvasRef.current.style.opacity = '1';
-            }
-          });
-        }
-      } catch (err) {
-        if (err?.name !== 'RenderingCancelledException') {
-          // non-fatal high-res overlay interruption
-        }
-      } finally {
-        if (hiResOffscreen) {
-          hiResOffscreen.width = 0;
-          hiResOffscreen.height = 0;
-          hiResOffscreen = null;
-        }
-      }
-    };
-
-    const HIRES_DEBOUNCE_MS = 120;
-    settleTimer = window.setTimeout(() => {
-      settleTimer = 0;
-      if (!cancelled) {
-        renderHiResOverlay();
-      }
-    }, HIRES_DEBOUNCE_MS);
-
-    return () => {
-      cancelHiRes();
-      unregisterHiResCancel?.();
-    };
-  }, [
-    useNativeEngine,
-    pdfDoc,
-    pageNumber,
-    stableBaseWidth,
-    zoomScale,
-    rotation,
-    shouldRender,
-    rendered,
-    renderEpoch,
-    registerTileCancel,
-  ]);
+  }, [useNativeEngine, pdfDoc, pageNumber, stableBaseWidth, unifiedTextureWidth, rotation, shouldRender, renderEpoch, registerRenderCancel, pageCache, pageCacheKey]);
 
   // Non-destructive visual Auto-Crop White Margins detection after canvas render
   useEffect(() => {
@@ -1091,9 +807,9 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         }}
         className="relative transition-transform duration-200"
       >
-      {/* Clipped Page Surface (Layer 0 Preview + Layer A 1.0x Base + Layer B High-Res + Selectable Text) */}
+      {/* Clipped Page Surface (Layer 0 Instant Preview + Single Unified Crisp Texture + Selectable Text) */}
       <div ref={surfaceRef} dir="ltr" className="absolute inset-0 rounded-[4px] overflow-hidden bg-white">
-        {/* Layer 0: Instant 220px Preview Underlay (prevents blank gray boxes during rapid scrubbing) */}
+        {/* Layer 0: Instant 220px GPU-predecoded Preview Underlay (prevents blank gray boxes during rapid scrubbing) */}
         {previewUrl && (
           <img
             src={previewUrl}
@@ -1106,7 +822,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
           />
         )}
 
-        {/* Layer A (25-Page LRU Cached Base 1.0x Image — 0ms instant paint on Android C++ PdfRenderer & Web LRU hit) */}
+        {/* Single Unified Crisp Page Texture (30-Page LRU cached; NEVER swapped or resized during zoom!) */}
         {lruFullUrl && (
           <img
             src={lruFullUrl}
@@ -1116,13 +832,11 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
             draggable={false}
             data-testid={`reader-base-lru-${pageNumber}`}
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'fill', zIndex: 2 }}
-            className={`pointer-events-none select-none transition-[filter] duration-200 ${
-              TONE_CLASS[paperTone] || TONE_CLASS.original
-            }`}
+            className={`pointer-events-none select-none ${TONE_CLASS[paperTone] || TONE_CLASS.original}`}
           />
         )}
 
-        {/* Layer A (PDF.js Fallback 1.0x Canvas — permanently mounted & never resized during zoom) */}
+        {/* PDF.js Fallback Unified Canvas (Web / iOS / Password PDF — permanently mounted, never resized during zoom) */}
         {!useNativeEngine && (
           <canvas
             ref={canvasRef}
@@ -1134,52 +848,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
               height: '100%',
               backgroundColor: lruFullUrl || previewUrl ? 'transparent' : '#FFFFFF',
             }}
-            className={`block w-full h-full pointer-events-none transition-[filter] duration-200 ${
-              TONE_CLASS[paperTone] || TONE_CLASS.original
-            }`}
-          />
-        )}
-
-        {/* Layer B (Native Android C++ PDFium High-Res 2.2x Overlay — Reverse-Order Zero-Flicker Teardown) */}
-        {useNativeEngine && nativeHiResUrl && (
-          <img
-            src={nativeHiResUrl}
-            alt=""
-            aria-hidden="true"
-            decoding="async"
-            draggable={false}
-            data-testid={`reader-native-hires-${pageNumber}`}
-            style={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-              objectFit: 'fill',
-              opacity: nativeHiResVisible ? 1 : 0,
-              transition: 'opacity 140ms ease-out',
-              zIndex: 10,
-            }}
-            className={`pointer-events-none select-none ${TONE_CLASS[paperTone] || TONE_CLASS.original}`}
-          />
-        )}
-
-        {/* Layer B (PDF.js Fallback High-Res Overlay — Reverse-Order Zero-Flicker Teardown) */}
-        {!useNativeEngine && (
-          <canvas
-            ref={hiResCanvasRef}
-            dir="ltr"
-            data-testid={`reader-hires-layer-${pageNumber}`}
-            style={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-              opacity: 0,
-              transition: 'opacity 140ms ease-out',
-              backgroundColor: 'transparent',
-              zIndex: 10,
-            }}
-            className={`pointer-events-none ${TONE_CLASS[paperTone] || TONE_CLASS.original}`}
+            className={`block w-full h-full pointer-events-none ${TONE_CLASS[paperTone] || TONE_CLASS.original}`}
           />
         )}
 
