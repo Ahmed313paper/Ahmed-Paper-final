@@ -123,7 +123,11 @@ import { createWakeLockController } from '../../utils/wakeLockEngine.js';
 import { useI18n } from '../../utils/i18n.js';
 import { useSaveGeneratedDocument } from '../../utils/pipelineContext.js';
 import { triggerHaptic } from '../../utils/useIsInstalledApp.js';
-import { setSystemBarsVisible } from '../../utils/ahmedPaperNative.ts';
+import { setSystemBarsVisible, closePdfNativeSession } from '../../utils/ahmedPaperNative.ts';
+import {
+  createPdfPageLruCache,
+  createPrioritizedPdfRenderQueue,
+} from '../../utils/pdfPageCache.js';
 import ModuleErrorBoundary from '../ModuleErrorBoundary.jsx';
 import ReaderPageCanvas from './ReaderPageCanvas.jsx';
 import SelectionHighlightPill from './SelectionHighlightPill.jsx';
@@ -439,6 +443,17 @@ export default function FocusPdfReader({
   const bottomPillVisibleRef = useRef(false);
   const isScrubbingRef = useRef(false);
   const [visiblePages, setVisiblePages] = useState(() => new Set([1, 2, 3]));
+  const pdfPageCacheRef = useRef(null);
+  if (!pdfPageCacheRef.current) {
+    pdfPageCacheRef.current = createPdfPageLruCache({ maxFullPages: 25, maxPreviews: 160 });
+  }
+  const pdfRenderQueueRef = useRef(null);
+  if (!pdfRenderQueueRef.current) {
+    pdfRenderQueueRef.current = createPrioritizedPdfRenderQueue({
+      maxConcurrency: 2,
+      maxKeepDistance: 4,
+    });
+  }
 
   // Keep refs synced with committed zoom, current page, chrome visibility, selection, and laser mode
   useEffect(() => {
@@ -447,7 +462,28 @@ export default function FocusPdfReader({
 
   useEffect(() => {
     currentPageRef.current = currentPage;
+    pdfRenderQueueRef.current?.setAnchorPage(currentPage);
   }, [currentPage]);
+
+  // Release native Android C++ PdfRenderer session & queued page renders when switching docs or closing reader
+  useEffect(() => {
+    const docId = activeTab?.id || '';
+    return () => {
+      pdfRenderQueueRef.current?.cancelAll();
+      if (docId) {
+        pdfPageCacheRef.current?.clearDoc(`${docId}::`);
+      }
+      closePdfNativeSession().catch(() => {});
+    };
+  }, [activeTab?.id]);
+
+  useEffect(() => {
+    return () => {
+      pdfRenderQueueRef.current?.cancelAll();
+      pdfPageCacheRef.current?.clearAll();
+      closePdfNativeSession().catch(() => {});
+    };
+  }, []);
 
   chromeVisibleRef.current = chromeVisible;
   selectionStateRef.current = selectionState;
@@ -2792,6 +2828,7 @@ export default function FocusPdfReader({
       const total = Math.max(1, pageCount || 1);
       const clamped = clampPageNumber(targetPage, total);
       currentPageRef.current = clamped;
+      pdfRenderQueueRef.current?.setAnchorPage(clamped);
       setCurrentPage(clamped);
       setVisiblePages(
         new Set(
@@ -2917,10 +2954,10 @@ export default function FocusPdfReader({
     };
   }, []);
 
-  // Smart Double-Tap Zoom: <= 1.05 -> 2.0x (200%), > 1.05 -> 1.0x (100%)
+  // Smart Double-Tap Zoom: <= 1.05 -> 2.2x (220%), > 1.05 -> 1.0x (100%)
   const computeSmartDoubleTapZoom = useCallback((currentZoom) => {
     const z = Number(currentZoom) || 1.0;
-    return z <= 1.05 ? 2.0 : 1.0;
+    return z <= 1.05 ? 2.2 : 1.0;
   }, []);
 
   const doubleTapAnimRafRef = useRef(null);
@@ -3025,6 +3062,7 @@ export default function FocusPdfReader({
         });
         if (resolved && resolved !== currentPageRef.current) {
           currentPageRef.current = resolved;
+          pdfRenderQueueRef.current?.setAnchorPage(resolved);
         }
       }
 
@@ -4872,15 +4910,20 @@ export default function FocusPdfReader({
                 >
                   {pagesToRender.map((pageNum) => {
                     const pageAnnotations = annotationsByPage.get(pageNum) || EMPTY_ANNOTATIONS;
+                    const dist = Math.abs(pageNum - currentPage);
                     const shouldRender =
-                      viewMode === 'single'
-                        ? pageNum === currentPage
-                        : Math.abs(pageNum - currentPage) <= 2;
+                      viewMode === 'single' ? pageNum === currentPage : dist <= 3;
+                    const shouldPrefetchPreview =
+                      viewMode === 'single' ? pageNum === currentPage : dist <= 5;
 
                     return (
                       <ReaderPageCanvas
                         key={`${activeTab.id}-p-${pageNum}`}
                         pdfDoc={pdfDoc}
+                        docKey={activeTab.id}
+                        nativePath={activeTab.nativePath || null}
+                        pageCache={pdfPageCacheRef.current}
+                        renderQueue={pdfRenderQueueRef.current}
                         pageNumber={pageNum}
                         targetWidth={pageTargetWidth}
                         baseTargetWidth={baseWidth}
@@ -4893,6 +4936,7 @@ export default function FocusPdfReader({
                         paperTone={paperTone}
                         autoCropMargins={autoCropMargins}
                         shouldRender={shouldRender}
+                        shouldPrefetchPreview={shouldPrefetchPreview}
                         renderEpoch={renderEpoch}
                         palmRejectionEnabled={palmRejectionEnabled}
                         annotations={pageAnnotations}

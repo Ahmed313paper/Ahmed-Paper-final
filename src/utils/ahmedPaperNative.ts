@@ -96,6 +96,15 @@ export interface NativePdfThumbnailResult {
   cached?: boolean;
 }
 
+export interface NativePdfPageResult {
+  pageUrl: string;
+  path?: string;
+  cached?: boolean;
+  width?: number;
+  height?: number;
+  pageCount?: number;
+}
+
 export interface CaptureScannerPhotoResult {
   captured: boolean;
   cancelled?: boolean;
@@ -143,6 +152,13 @@ interface AhmedPaperNativePlugin {
     path: string;
     width?: number;
   }): Promise<NativePdfThumbnailResult>;
+  renderPdfPageNative(options: {
+    path: string;
+    pageIndex: number;
+    width?: number;
+    quality?: number;
+  }): Promise<NativePdfPageResult>;
+  closePdfNativeSession(): Promise<{ closed: boolean }>;
   captureScannerPhoto(): Promise<CaptureScannerPhotoResult>;
   clearThumbnailCache(): Promise<{ cleared: boolean; deletedCount: number }>;
   setSystemBarsVisible(options: { visible: boolean }): Promise<{ visible: boolean }>;
@@ -703,6 +719,45 @@ export async function captureScannerPhoto(): Promise<CaptureScannerPhotoResult |
     return await plugin.captureScannerPhoto();
   } catch {
     return null;
+  }
+}
+
+/**
+ * Renders a PDF page via Android's native C++ PDFium engine (`PdfRenderer`) on a dedicated
+ * background thread pool with persistent session reuse and deterministic WebP disk caching.
+ */
+export async function renderPdfPageNative(options: {
+  path: string;
+  pageIndex: number;
+  width?: number;
+  quality?: number;
+}): Promise<NativePdfPageResult | null> {
+  if (!options?.path || !isNativeAndroid()) return null;
+  try {
+    const plugin = getNativePlugin();
+    if (!plugin) return null;
+    const res = await plugin.renderPdfPageNative(options);
+    if (!res?.pageUrl && !res?.path) return null;
+    return {
+      ...res,
+      pageUrl: res.pageUrl || toNativeStreamUrl(res.path) || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Releases the active native Android PdfRenderer & ParcelFileDescriptor session cleanly.
+ */
+export async function closePdfNativeSession(): Promise<{ closed: boolean }> {
+  if (!isNativeAndroid()) return { closed: false };
+  try {
+    const plugin = getNativePlugin();
+    if (!plugin) return { closed: false };
+    return await plugin.closePdfNativeSession();
+  } catch {
+    return { closed: false };
   }
 }
 

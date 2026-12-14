@@ -84,9 +84,40 @@ import kotlin.math.roundToInt
 class AhmedPaperPlugin : Plugin() {
 
     private val ioExecutor: ExecutorService = Executors.newCachedThreadPool()
+    private val pdfRenderExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val lastVibrateElapsedMs = AtomicLong(0L)
     @Volatile
     private var pendingCameraOutputFile: File? = null
+
+    private data class NativePdfSession(
+        val canonicalPath: String,
+        val lastModified: Long,
+        val length: Long,
+        val fileHash: String,
+        val pfd: ParcelFileDescriptor,
+        val renderer: PdfRenderer,
+        val pageCount: Int,
+        val renderLock: Any = Any()
+    ) {
+        fun closeQuietly() {
+            synchronized(renderLock) {
+                try {
+                    renderer.close()
+                } catch (_: Exception) {
+                    // ignore
+                }
+                try {
+                    pfd.close()
+                } catch (_: Exception) {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    private val pdfSessionLock = Any()
+    @Volatile
+    private var activePdfSession: NativePdfSession? = null
 
     data class PendingIntentItem(
         val docId: String,
@@ -214,6 +245,11 @@ class AhmedPaperPlugin : Plugin() {
 
     override fun handleOnDestroy() {
         super.handleOnDestroy()
+        synchronized(pdfSessionLock) {
+            activePdfSession?.closeQuietly()
+            activePdfSession = null
+        }
+        pdfRenderExecutor.shutdownNow()
         ioExecutor.shutdownNow()
     }
 
@@ -970,6 +1006,236 @@ class AhmedPaperPlugin : Plugin() {
                 })
             } catch (e: Exception) {
                 call.reject("PdfRenderer thumbnail failed: ${e.message}", e)
+            }
+        }
+    }
+
+    private fun getOrOpenNativePdfSession(pdfFile: File): NativePdfSession {
+        val canonical = try {
+            pdfFile.canonicalPath
+        } catch (_: Exception) {
+            pdfFile.absolutePath
+        }
+        val mtime = pdfFile.lastModified()
+        val len = pdfFile.length()
+
+        synchronized(pdfSessionLock) {
+            val current = activePdfSession
+            if (current != null &&
+                current.canonicalPath == canonical &&
+                current.lastModified == mtime &&
+                current.length == len
+            ) {
+                return current
+            }
+            // Close previous document session before opening a new one
+            current?.closeQuietly()
+            activePdfSession = null
+
+            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = try {
+                PdfRenderer(pfd)
+            } catch (e: Exception) {
+                try {
+                    pfd.close()
+                } catch (_: Exception) {
+                    // ignore
+                }
+                throw e
+            }
+            val fileHash = sha256Hex("$canonical:$mtime:$len").take(20)
+            val created = NativePdfSession(
+                canonicalPath = canonical,
+                lastModified = mtime,
+                length = len,
+                fileHash = fileHash,
+                pfd = pfd,
+                renderer = renderer,
+                pageCount = renderer.pageCount
+            )
+            activePdfSession = created
+            return created
+        }
+    }
+
+    private fun prunePdfPagesCacheIfNeeded(pagesDir: File) {
+        try {
+            val files = pagesDir.listFiles() ?: return
+            if (files.size <= 180) return
+            files.sortBy { it.lastModified() }
+            val toDelete = files.size - 120
+            for (i in 0 until toDelete) {
+                try {
+                    files[i].delete()
+                } catch (_: Exception) {
+                    // ignore
+                }
+            }
+        } catch (_: Exception) {
+            // ignore
+        }
+    }
+
+    /**
+     * Native C++ PDFium page rasterizer via Android PdfRenderer with persistent session reuse
+     * and deterministic WebP disk caching (`cacheDir/pdf_pages/<fileHash>_p<pageIndex>_w<width>.webp`).
+     */
+    @PluginMethod
+    fun renderPdfPageNative(call: PluginCall) {
+        val rawPath = call.getString("path")?.trim()
+        if (rawPath.isNullOrBlank()) {
+            call.reject("Missing PDF file path")
+            return
+        }
+        val pageIndex = call.getInt("pageIndex") ?: 0
+        if (pageIndex < 0) {
+            call.reject("Invalid pageIndex: $pageIndex")
+            return
+        }
+        val requestedWidth = (call.getInt("width") ?: 1080).coerceIn(120, 3600)
+        val defaultQuality = if (requestedWidth <= 320) 60 else 85
+        val quality = (call.getInt("quality") ?: defaultQuality).coerceIn(30, 95)
+
+        pdfRenderExecutor.execute {
+            try {
+                val cleanPath = rawPath.removePrefix("file://")
+                val pdfFile = File(cleanPath)
+                if (!pdfFile.exists() || !pdfFile.isFile || !pdfFile.canRead()) {
+                    call.reject("PDF file not readable: $cleanPath")
+                    return@execute
+                }
+
+                val canonical = try {
+                    pdfFile.canonicalPath
+                } catch (_: Exception) {
+                    pdfFile.absolutePath
+                }
+                val fileHash = sha256Hex("$canonical:${pdfFile.lastModified()}:${pdfFile.length()}").take(20)
+                val pagesDir = File(context.cacheDir, "pdf_pages").apply { mkdirs() }
+                val cachedFile = File(pagesDir, "${fileHash}_p${pageIndex}_w${requestedWidth}.webp")
+
+                // Instant lock-free disk cache hit
+                if (cachedFile.exists() && cachedFile.length() > 0L) {
+                    cachedFile.setLastModified(System.currentTimeMillis())
+                    call.resolve(JSObject().apply {
+                        put("pageUrl", toCapacitorWebUrl(cachedFile))
+                        put("path", cachedFile.absolutePath)
+                        put("cached", true)
+                        put("width", requestedWidth)
+                    })
+                    return@execute
+                }
+
+                val session = getOrOpenNativePdfSession(pdfFile)
+                if (pageIndex >= session.pageCount) {
+                    call.reject("Page index $pageIndex out of range (${session.pageCount})")
+                    return@execute
+                }
+
+                var renderedHeight = 0
+                val tempFile = File(pagesDir, "${fileHash}_p${pageIndex}_w${requestedWidth}_${System.nanoTime()}.tmp")
+                var bitmap: Bitmap? = null
+
+                synchronized(session.renderLock) {
+                    // Double-check cache hit after acquiring lock
+                    if (cachedFile.exists() && cachedFile.length() > 0L) {
+                        call.resolve(JSObject().apply {
+                            put("pageUrl", toCapacitorWebUrl(cachedFile))
+                            put("path", cachedFile.absolutePath)
+                            put("cached", true)
+                            put("width", requestedWidth)
+                            put("pageCount", session.pageCount)
+                        })
+                        return@execute
+                    }
+
+                    try {
+                        session.renderer.openPage(pageIndex).use { page ->
+                            val srcW = maxOf(1, page.width)
+                            val srcH = maxOf(1, page.height)
+                            val targetH = maxOf(
+                                1,
+                                ((requestedWidth.toFloat() * srcH.toFloat()) / srcW.toFloat()).roundToInt()
+                            ).coerceAtMost(requestedWidth * 3)
+                            renderedHeight = targetH
+
+                            val bmp = Bitmap.createBitmap(requestedWidth, targetH, Bitmap.Config.ARGB_8888)
+                            bitmap = bmp
+                            val canvas = Canvas(bmp)
+                            canvas.drawColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                Bitmap.CompressFormat.WEBP_LOSSY
+                            } else {
+                                @Suppress("DEPRECATION")
+                                Bitmap.CompressFormat.WEBP
+                            }
+                            FileOutputStream(tempFile).use { out ->
+                                bmp.compress(format, quality, out)
+                                out.flush()
+                            }
+                        }
+
+                        if (tempFile.exists() && tempFile.length() > 0L) {
+                            if (!tempFile.renameTo(cachedFile)) {
+                                tempFile.copyTo(cachedFile, overwrite = true)
+                                tempFile.delete()
+                            }
+                        } else {
+                            tempFile.delete()
+                            call.reject("Failed to compress rendered PDF page")
+                            return@execute
+                        }
+                    } finally {
+                        try {
+                            bitmap?.recycle()
+                        } catch (_: Exception) {
+                            // ignore
+                        }
+                        if (tempFile.exists()) {
+                            tempFile.delete()
+                        }
+                    }
+                }
+
+                prunePdfPagesCacheIfNeeded(pagesDir)
+
+                call.resolve(JSObject().apply {
+                    put("pageUrl", toCapacitorWebUrl(cachedFile))
+                    put("path", cachedFile.absolutePath)
+                    put("cached", false)
+                    put("width", requestedWidth)
+                    put("height", renderedHeight)
+                    put("pageCount", session.pageCount)
+                })
+            } catch (e: SecurityException) {
+                call.reject("PDF_ENCRYPTED: ${e.message}", e)
+            } catch (e: Exception) {
+                call.reject("Native PDF page render failed: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Cleanly closes the active native PdfRenderer & ParcelFileDescriptor session when closing a PDF.
+     */
+    @PluginMethod
+    fun closePdfNativeSession(call: PluginCall) {
+        pdfRenderExecutor.execute {
+            try {
+                synchronized(pdfSessionLock) {
+                    activePdfSession?.closeQuietly()
+                    activePdfSession = null
+                }
+                call.resolve(JSObject().apply {
+                    put("closed", true)
+                })
+            } catch (e: Exception) {
+                call.resolve(JSObject().apply {
+                    put("closed", false)
+                    put("error", e.message)
+                })
             }
         }
     }
