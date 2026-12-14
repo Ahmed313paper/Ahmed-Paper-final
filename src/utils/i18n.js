@@ -3,8 +3,8 @@ import React, { createContext, useContext } from 'react';
 export const TRANSLATIONS = {
   ar: {
     // Common
-    appTitle: "Ahmed's Paper V3.2 — استوديو وقارئ PDF المحلي والعمل بدون إنترنت",
-    versionBadge: 'V3.2',
+    appTitle: "Ahmed's Paper v4.1.0 — استوديو وقارئ PDF المحلي والعمل بدون إنترنت",
+    versionBadge: 'v4.1.0',
     arabic: 'العربية',
     english: 'English',
     close: 'إغلاق',
@@ -140,7 +140,7 @@ export const TRANSLATIONS = {
     accountCheckingUpdates: 'جاري الفحص...',
     accountOpenDownloadBtn: 'مركز التحميل والتحديثات',
     accountExtrasTitle: 'معلومات ومشاركة التطبيق',
-    accountWhatsNew: 'ما الجديد في V3.2',
+    accountWhatsNew: 'ما الجديد في v4.1.0',
     accountPrivacy: 'سياسة الخصوصية',
     accountShareApp: 'مشاركة التطبيق (QR)',
     accountDangerTitle: 'إدارة البيانات المحلية',
@@ -148,7 +148,7 @@ export const TRANSLATIONS = {
     accountResetDone: 'تم مسح البيانات المحلية بنجاح.',
 
     // Account Modals
-    whatsNewTitle: 'ما الجديد في Ahmed\'s Paper V3.2',
+    whatsNewTitle: 'ما الجديد في Ahmed\'s Paper v4.1.0',
     whatsNewSubtitle: 'أحدث المزايا والتحسينات الهندسية في هذا الإصدار',
     privacyTitle: 'سياسة الخصوصية والأمان',
     privacyPoints: [
@@ -167,7 +167,7 @@ export const TRANSLATIONS = {
     dlModeMobile: 'الهواتف والأجهزة اللوحية',
     dlModeDesktop: 'أجهزة الكمبيوتر',
     dlDetectedBanner: 'تم التعرف على جهازك تلقائياً:',
-    dlDirectApkBtn: 'تحميل حزمة APK مباشرة (V3.2)',
+    dlDirectApkBtn: 'تحميل حزمة APK مباشرة (v4.1.0)',
     dlInstallPwaBtn: 'تثبيت فوري كتطبيق ويب (PWA)',
     dlDesktopInstallNow: 'تثبيت التطبيق الآن',
     dlPwaReadyNote: 'التثبيت الفوري متاح الآن بضغطة زر!',
@@ -183,7 +183,7 @@ export const TRANSLATIONS = {
     dlWinGuide: 'في Chrome أو Edge أو Brave: اضغط أيقونة التثبيت في شريط العنوان، أو من القائمة ← التطبيقات ← تثبيت Ahmed\'s Paper.',
     dlMacGuide: 'في macOS Safari: من الشريط العلوي اختر File ← Add to Dock. وفي Chrome / Edge / Brave: اضغط أيقونة التثبيت في شريط العنوان.',
     dlLinuxGuide: 'في Chrome / Edge / Brave / Chromium: اضغط أيقونة التثبيت في شريط العنوان لتثبيته كتطبيق سطح مكتب مستقل.',
-    dlChangelogHeading: 'أبرز تحسينات V3.2',
+    dlChangelogHeading: 'أبرز تحسينات v4.1.0',
 
     // Output Actions Bar
     outputReadyTitle: 'الملف جاهز للتحميل!',
@@ -191,7 +191,7 @@ export const TRANSLATIONS = {
     outputContinueTitle: 'متابعة العمل على هذا الملف في أداة أخرى:',
 
     // Install Prompt Banner
-    pwaBannerTitle: 'ثبّت Ahmed\'s Paper V3.2 على جهازك',
+    pwaBannerTitle: 'ثبّت Ahmed\'s Paper v4.1.0 على جهازك',
     pwaBannerSubtitle: 'يعمل بسرعة فائقة وبدون إنترنت كـتطبيق مستقل',
     pwaBannerInstall: 'تثبيت الآن',
     pwaBannerLater: 'لاحقاً',
@@ -956,8 +956,8 @@ export const TRANSLATIONS = {
 
   en: {
     // Common
-    appTitle: "Ahmed's Paper V3.2 — Offline PDF Studio, Focus Reader & Visual Editor",
-    versionBadge: 'V3.2',
+    appTitle: "Ahmed's Paper v4.1.0 — Offline PDF Studio, Focus Reader & Visual Editor",
+    versionBadge: 'v4.1.0',
     arabic: 'العربية',
     english: 'English',
     close: 'Close',
@@ -1093,7 +1093,7 @@ export const TRANSLATIONS = {
     accountCheckingUpdates: 'Checking...',
     accountOpenDownloadBtn: 'Download Center & Updates',
     accountExtrasTitle: 'About & Share',
-    accountWhatsNew: "What's New in V3.2",
+    accountWhatsNew: "What's New in v4.1.0",
     accountPrivacy: 'Privacy Policy',
     accountShareApp: 'Share App (QR Code)',
     accountDangerTitle: 'Local Data Management',
@@ -1101,7 +1101,7 @@ export const TRANSLATIONS = {
     accountResetDone: 'Local preferences cleared successfully.',
 
     // Account Modals
-    whatsNewTitle: "What's New in Ahmed's Paper V3.2",
+    whatsNewTitle: "What's New in Ahmed's Paper v4.1.0",
     whatsNewSubtitle: 'Latest capabilities and upgrades in this release',
     privacyTitle: 'Privacy & Local Security Policy',
     privacyPoints: [
@@ -1120,7 +1120,7 @@ export const TRANSLATIONS = {
     dlModeMobile: 'Mobile & Tablet',
     dlModeDesktop: 'Desktop',
     dlDetectedBanner: 'Auto-detected device:',
-    dlDirectApkBtn: 'Download Direct APK (V3.2)',
+    dlDirectApkBtn: 'Download Direct APK (v4.1.0)',
     dlInstallPwaBtn: 'Instant PWA Install',
     dlDesktopInstallNow: 'Install App Now',
     dlPwaReadyNote: 'One-tap PWA installation is ready!',
@@ -1136,7 +1136,7 @@ export const TRANSLATIONS = {
     dlWinGuide: 'In Chrome, Edge, or Brave: click the Install icon in the address bar, or open Menu → Apps → Install Ahmed\'s Paper.',
     dlMacGuide: 'In macOS Safari: choose File → Add to Dock from the top menu bar. In Chrome, Edge, or Brave: click the Install icon in the address bar.',
     dlLinuxGuide: 'In Chrome, Edge, Brave, or Chromium: click the Install icon in the address bar to install as a standalone desktop app.',
-    dlChangelogHeading: 'Highlights in V3.2',
+    dlChangelogHeading: 'Highlights in v4.1.0',
 
     // Output Actions Bar
     outputReadyTitle: 'Your file is ready!',
@@ -1144,7 +1144,7 @@ export const TRANSLATIONS = {
     outputContinueTitle: 'Continue working with this file in another tool:',
 
     // Install Prompt Banner
-    pwaBannerTitle: "Install Ahmed's Paper V3.2",
+    pwaBannerTitle: "Install Ahmed's Paper v4.1.0",
     pwaBannerSubtitle: 'Fast, offline-ready standalone PDF studio on your device',
     pwaBannerInstall: 'Install Now',
     pwaBannerLater: 'Later',
