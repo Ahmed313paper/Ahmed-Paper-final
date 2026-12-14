@@ -4,7 +4,6 @@ import {
   FileDown,
   Loader2,
   Search,
-  Sparkles,
   X,
   ZoomIn,
   ZoomOut,
@@ -476,23 +475,23 @@ export function DocxDocumentViewer({
           transition: 'transform 180ms ease-out, opacity 180ms ease-out',
           willChange: 'transform, opacity',
         }}
-        className={`absolute inset-x-0 z-30 isolate py-1.5 px-2.5 sm:px-3 border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-2 bg-[#FFFFFF]/95 dark:bg-[#111114]/95 ${
+        className={`absolute inset-x-0 z-30 isolate py-1.5 px-3 border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-2.5 bg-[#FFFFFF]/95 dark:bg-[#111114]/95 ${
           chromeVisible ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
       >
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-extrabold tracking-wide whitespace-nowrap">
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="shrink-0 px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-extrabold tracking-wide whitespace-nowrap">
             DOCX
           </span>
           {searchQuery && (
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold whitespace-nowrap text-[#52525B] dark:text-[#A1A1AA]">
-              <Search className="w-3 h-3 text-[#E52521]" />
+            <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-bold whitespace-nowrap text-[#52525B] dark:text-[#A1A1AA]">
+              <Search className="w-3 h-3 text-[#E52521] shrink-0" />
               {matchCount}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             disabled={zoom <= OFFICE_MIN_ZOOM + 0.01}
@@ -506,7 +505,7 @@ export function DocxDocumentViewer({
           <span
             dir="ltr"
             data-testid="docx-zoom-label"
-            className="text-[11px] font-mono font-bold tabular-nums min-w-[2.5rem] sm:min-w-[3rem] whitespace-nowrap text-center text-[#09090B] dark:text-white"
+            className="text-[11px] font-mono font-bold tabular-nums min-w-[2.6rem] whitespace-nowrap text-center text-[#09090B] dark:text-white shrink-0"
           >
             {Math.round(zoom * 100)}%
           </span>
@@ -521,28 +520,12 @@ export function DocxDocumentViewer({
             <ZoomIn className="w-4 h-4" />
           </button>
 
-          {typeof onToggleLaser === 'function' && (
-            <button
-              type="button"
-              onClick={onToggleLaser}
-              data-testid="docx-laser-toggle"
-              className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
-                laserActive
-                  ? 'bg-[#E52521] text-white shadow-sm'
-                  : 'border border-black/10 dark:border-white/10 text-[#09090B] dark:text-white'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{isEn ? 'Laser' : 'ليزر'}</span>
-            </button>
-          )}
-
           <button
             type="button"
             disabled={(status !== 'ready' && status !== 'fallback') || Boolean(exportProgress)}
             onClick={handleSaveAsPdf}
             data-testid="docx-export-pdf-btn"
-            className="h-8 px-2.5 rounded-lg bg-[#E52521] hover:bg-[#C81E1A] text-white text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
+            className="h-8 px-3 rounded-lg bg-[#E52521] hover:bg-[#C81E1A] text-white text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
           >
             {exportProgress ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />

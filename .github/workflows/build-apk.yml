@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-android-apk:
-    name: Build AhmedPaper-v4.0.0.apk
+    name: Build AhmedPaper-v4.1.0.apk
     runs-on: ubuntu-latest
 
     steps:
@@ -52,16 +52,16 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Stage AhmedPaper-v4.0.0.apk artifact
+      - name: Stage AhmedPaper-v4.1.0.apk artifact
         run: |
           mkdir -p release-artifacts
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-artifacts/AhmedPaper-v4.0.0.apk
-          ls -lh release-artifacts/AhmedPaper-v4.0.0.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-artifacts/AhmedPaper-v4.1.0.apk
+          ls -lh release-artifacts/AhmedPaper-v4.1.0.apk
 
-      - name: Upload AhmedPaper-v4.0.0.apk
+      - name: Upload AhmedPaper-v4.1.0.apk
         uses: actions/upload-artifact@v4
         with:
-          name: AhmedPaper-v4.0.0.apk
-          path: release-artifacts/AhmedPaper-v4.0.0.apk
+          name: AhmedPaper-v4.1.0.apk
+          path: release-artifacts/AhmedPaper-v4.1.0.apk
           if-no-files-found: error
           retention-days: 30

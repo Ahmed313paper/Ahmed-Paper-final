@@ -92,25 +92,89 @@ export function triggerBlobDownload(blobUrl, filename) {
   document.body.removeChild(link);
 }
 
-export function downloadBytesDirect(bytes, filename, mimeType = 'application/pdf') {
+function isIosOrMobileShareHost() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = String(navigator.userAgent || '');
+  return (
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (/Macintosh/i.test(ua) && Number(navigator.maxTouchPoints || 0) > 1)
+  );
+}
+
+/**
+ * Unified MIRVA Three-Tier File Exporter:
+ * - Tier 1 (Capacitor Android APK): saves directly to /storage/emulated/0/Download/MIRVA/AhmedsPaper/
+ * - Tier 2 (iOS Safari / Mobile Web with Web Share Files): invokes native share sheet for "Save to Files"
+ * - Tier 3 (Desktop Web / Fallback): triggers standard Blob download with safe URL revocation
+ */
+export async function exportMirvaFile(
+  bytesOrBlob,
+  filename = 'document.pdf',
+  mimeType = 'application/pdf',
+  { subFolder = '', preferShareOnIos = true } = {}
+) {
+  const safeName = String(filename || 'document.pdf').trim() || 'document.pdf';
+
+  // Tier 1: Native Capacitor Android APK
   if (isNativeAndroid()) {
-    const safeBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    saveOutputDocument(safeBytes, filename || 'document.pdf').catch(() => {});
-    return;
+    try {
+      const safeBytes =
+        bytesOrBlob instanceof Blob
+          ? new Uint8Array(await bytesOrBlob.arrayBuffer())
+          : bytesOrBlob instanceof Uint8Array
+            ? bytesOrBlob
+            : new Uint8Array(bytesOrBlob);
+      const saved = await saveOutputDocument(safeBytes, safeName, subFolder);
+      if (saved?.path) {
+        return { ok: true, tier: 'native-android', path: saved.path, name: saved.name || safeName };
+      }
+    } catch {
+      // fall through gracefully if native storage call fails
+    }
   }
-  const url = createBlobUrl(bytes, mimeType);
-  triggerBlobDownload(url, filename);
+
+  const blob =
+    bytesOrBlob instanceof Blob
+      ? bytesOrBlob
+      : new Blob([bytesOrBlob], { type: mimeType || 'application/octet-stream' });
+
+  // Tier 2: iOS Safari / iPadOS native share sheet ("Save to Files" / AirDrop)
+  if (
+    preferShareOnIos &&
+    isIosOrMobileShareHost() &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof File === 'function'
+  ) {
+    try {
+      const file = new File([blob], safeName, { type: blob.type || mimeType });
+      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: safeName });
+        return { ok: true, tier: 'ios-web-share', name: safeName };
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        return { ok: false, tier: 'ios-web-share', cancelled: true, name: safeName };
+      }
+      // fallback cleanly to Blob download
+    }
+  }
+
+  // Tier 3: Standard Desktop/Mobile Web Blob Download
+  const url = URL.createObjectURL(blob);
+  triggerBlobDownload(url, safeName);
   setTimeout(() => {
     URL.revokeObjectURL(url);
   }, 60000);
+  return { ok: true, tier: 'web-blob', name: safeName };
+}
+
+export function downloadBytesDirect(bytes, filename, mimeType = 'application/pdf') {
+  void exportMirvaFile(bytes, filename, mimeType);
 }
 
 export function downloadBlobDirect(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  triggerBlobDownload(url, filename);
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 60000);
+  void exportMirvaFile(blob, filename, blob?.type || 'application/octet-stream');
 }
 
 export function revokeUrlList(urls = []) {

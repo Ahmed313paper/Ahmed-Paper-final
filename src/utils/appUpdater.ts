@@ -1,10 +1,10 @@
 /**
- * MIRVA — Ahmed's Paper v4.0.0 SnapTube-Style Smart Auto-Updater (`Ahmed313paper/project`)
+ * MIRVA — Ahmed's Paper v4.1.0 SnapTube-Style Smart Auto-Updater (`Ahmed313paper/project`)
  * Queries central GitHub Releases API, filters strictly for Ahmed's Paper releases,
- * compares semver against APP_CURRENT_VERSION ('4.0.0'), and caches results locally.
+ * compares semver against APP_CURRENT_VERSION ('4.1.0'), and caches results locally.
  */
 
-export const APP_CURRENT_VERSION = '4.0.0';
+export const APP_CURRENT_VERSION = '4.1.0';
 export const AHMED_PAPER_PUBLIC_URL = 'https://ahmed-paper.vercel.app/';
 export const MIRVA_ECOSYSTEM_URL = 'https://mirvax.vercel.app/';
 

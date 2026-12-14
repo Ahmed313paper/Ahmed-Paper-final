@@ -1311,7 +1311,7 @@ export function AccountSettingsView({
                   {t('settingsAboutMivraNote')}
                 </p>
                 <p dir="ltr" className="text-[11px] font-mono text-[#71717A]">
-                  com.mirva.ahmedpaper • v{APP_CURRENT_VERSION} (400)
+                  com.mirva.ahmedpaper • v{APP_CURRENT_VERSION} (410)
                 </p>
               </section>
             </>
