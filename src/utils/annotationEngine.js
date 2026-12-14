@@ -962,8 +962,9 @@ export function transferAnnotationToPage(
   const cx = clamp01(Number.isFinite(localCenterX) ? localCenterX : 0.5);
   const cy = clamp01(Number.isFinite(localCenterY) ? localCenterY : 0.5);
 
+  const { pageId: _omitPageId, page: _omitPage, ...restItem } = item;
   const base = {
-    ...item,
+    ...restItem,
     pageNumber: targetPage,
     ...(typeof targetTopZIndex === 'number' ? { zIndex: targetTopZIndex } : {}),
     updatedAt: Date.now(),
@@ -1004,10 +1005,11 @@ export function prepareClipboardObjectForPage(
 ) {
   if (!item) return null;
   const targetPage = Math.max(1, Number(targetPageNumber) || 1);
-  // Strip any source page / identity metadata so paste NEVER targets or inherits the source page
+  // Strip any source page / pageId / identity metadata so paste NEVER targets or inherits the source page
   const {
     id: _omitId,
     page: _omitPage,
+    pageId: _omitPageId,
     pageNumber: _omitPageNumber,
     locked: _omitLocked,
     createdAt: _omitCreatedAt,
@@ -1035,10 +1037,10 @@ export function prepareClipboardObjectForPage(
     return cloned;
   }
 
-  // Position near the center of the active page with a subtle ~16px (+0.025, +0.02) offset
+  // Position near the center of the active page with a subtle +3% (+0.03, +0.03) offset
   const step = Math.max(0, Number(staggerIndex) || 0) % 5;
-  const offsetX = 0.025 + step * 0.018;
-  const offsetY = 0.02 + step * 0.014;
+  const offsetX = 0.03 + step * 0.018;
+  const offsetY = 0.03 + step * 0.015;
   const bounds = getAnnotationBounds(cloned);
   if (bounds) {
     const currCx = bounds.x + bounds.width / 2;
@@ -1432,17 +1434,18 @@ export function moveOrCopyLayerToPage(
   }, 0);
 
   if (copy) {
-    const clones = matching.map((item, idx) =>
-      normalizeAnnotationCoordinates({
-        ...item,
+    const clones = matching.map((item, idx) => {
+      const { pageId: _omitPageId, page: _omitPage, ...cleanItem } = item;
+      return normalizeAnnotationCoordinates({
+        ...cleanItem,
         id: makeAnnotationId(item.type || 'ann'),
         pageNumber: dstPage,
         zIndex: maxTargetZ + 1 + idx,
         createdAt: Date.now(),
         ...(Array.isArray(item.points) ? { points: item.points.map((p) => ({ ...p })) } : {}),
         ...(Array.isArray(item.rects) ? { rects: item.rects.map((r) => ({ ...r })) } : {}),
-      })
-    );
+      });
+    });
     return [...annotations, ...clones];
   }
 
@@ -1450,8 +1453,9 @@ export function moveOrCopyLayerToPage(
   let offset = 1;
   return annotations.map((item) => {
     if (!item || !moveIds.has(item.id)) return item;
+    const { pageId: _omitPageId, page: _omitPage, ...cleanItem } = item;
     const moved = normalizeAnnotationCoordinates({
-      ...item,
+      ...cleanItem,
       pageNumber: dstPage,
       zIndex: maxTargetZ + offset,
     });

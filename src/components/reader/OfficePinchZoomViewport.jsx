@@ -390,7 +390,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
             singleTapTimerRef.current = null;
           }
           lastTapRef.current = null;
-          const next = zoomRef.current <= 1.05 ? 2.2 : OFFICE_MIN_ZOOM;
+          const next = zoomRef.current <= 1.05 ? OFFICE_DOUBLE_TAP_ZOOM : OFFICE_MIN_ZOOM;
           animateZoomTo(next, touch.clientX, touch.clientY, { showBadge: false });
         } else {
           lastTapRef.current = { time: now, x: touch.clientX, y: touch.clientY };
@@ -435,7 +435,7 @@ export const OfficePinchZoomViewport = React.forwardRef(function OfficePinchZoom
       window.clearTimeout(singleTapTimerRef.current);
       singleTapTimerRef.current = null;
     }
-    const next = zoomRef.current <= 1.05 ? 2.2 : OFFICE_MIN_ZOOM;
+    const next = zoomRef.current <= 1.05 ? OFFICE_DOUBLE_TAP_ZOOM : OFFICE_MIN_ZOOM;
     animateZoomTo(next, e.clientX, e.clientY, { showBadge: false });
   };
 

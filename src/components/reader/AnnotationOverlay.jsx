@@ -119,6 +119,7 @@ export default function AnnotationOverlay({
   const [activeGuides, setActiveGuides] = useState(null);
   const [crossPageDrag, setCrossPageDrag] = useState(null); // { itemId, targetPage, dxPx, dyPx, elLeft, elTop, centerClientX, centerClientY }
   const crossPageDragRef = useRef(null);
+  const dragTargetPageRef = useRef(pageNumber);
   const dragStateRef = useRef(null); // { itemId, originPage, targetPage, pointerId, elLeftAtStart, elTopAtStart, elWidthPx, elHeightPx, startClientX, startClientY, lastClientX, lastClientY }
   const [liveRotationBadge, setLiveRotationBadge] = useState(null); // number | null
   const [editingTextId, setEditingTextId] = useState(null);
@@ -500,6 +501,7 @@ export default function AnnotationOverlay({
     const elHeightPx = normH * oHeight;
 
     onDraggingStateChange?.(true);
+    dragTargetPageRef.current = pageNumber;
     dragStateRef.current = {
       itemId: item.id,
       originPage: pageNumber,
@@ -687,6 +689,7 @@ export default function AnnotationOverlay({
       const elemCenterClientY = ds ? curElTop + ds.elHeightPx / 2 : e.clientY;
 
       const resolvedTargetPage = resolvePageAtViewportPoint(elemCenterClientY) ?? pageNumber;
+      dragTargetPageRef.current = resolvedTargetPage;
       if (ds) {
         ds.targetPage = resolvedTargetPage;
       }
@@ -902,7 +905,7 @@ export default function AnnotationOverlay({
 
     // Synchronously capture cross-page drag destination BEFORE clearing any refs
     const ds = dragStateRef.current;
-    const destPage = ds?.targetPage ?? crossPageDragRef.current?.targetPage ?? pageNumber;
+    const destPage = dragTargetPageRef.current || ds?.targetPage || crossPageDragRef.current?.targetPage || pageNumber;
     const originPage = ds?.originPage ?? pageNumber;
     const hasCrossTransfer =
       session.mode === 'move' &&
@@ -912,6 +915,7 @@ export default function AnnotationOverlay({
 
     dragSessionRef.current = null;
     dragStateRef.current = null;
+    dragTargetPageRef.current = pageNumber;
     crossPageDragRef.current = null;
     setCrossPageDrag(null);
     setLiveRotationBadge(null);
@@ -1554,7 +1558,7 @@ export default function AnnotationOverlay({
             ? `rotate(${rot}deg)`
             : undefined;
         const crossHaloClass = isCrossTarget
-          ? 'ring-2 ring-[#DC2626] shadow-[0_0_24px_rgba(220,38,38,0.75)] rounded-lg'
+          ? 'ring-2 ring-[#DC2626] shadow-[0_0_24px_rgba(220,38,38,0.8)] rounded-lg'
           : '';
         const commonBoxStyle = {
           left: `${xNorm * width}px`,
@@ -1564,7 +1568,7 @@ export default function AnnotationOverlay({
           transform: crossTransform,
           transformOrigin: 'center center',
           zIndex: isCrossTarget ? 999 : (zOrderMap.get(item.id) ?? 10 + layerIdx),
-          touchAction: isSelectTool && !item.locked ? 'none' : 'auto',
+          touchAction: editMode && !item.locked && !isDrawOrEraseTool ? 'none' : 'auto',
           pointerEvents: item.locked || isDrawOrEraseTool ? 'none' : undefined,
         };
         const crossTransferBadge = isCrossTarget ? (

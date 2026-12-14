@@ -262,29 +262,24 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         const mobile = isMobileViewport();
         const settledBaseDpr = Math.min(
           typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
-          2.0
+          2.5
         );
         const chosenDpr = dprOverride !== null ? dprOverride : settledBaseDpr;
-        const rawRenderScale = computeHighDpiRenderScale({
-          displayScale: baseDisplayScale,
-          zoomScale: 1,
-          devicePixelRatio: chosenDpr,
-          baseWidth: baseViewport.width,
-          baseHeight: baseViewport.height,
-          isMobile: mobile,
-        });
-        const safeBudget = computeSafeCanvasBudget({
-          baseWidth: baseViewport.width,
-          baseHeight: baseViewport.height,
-          desiredScale: rawRenderScale,
-          isMobile: mobile,
-        });
-        const renderScale = Math.max(0.1, safeBudget.renderScale);
+        const desiredScale = baseDisplayScale * chosenDpr;
+        const maxEdge = mobile ? 2600 : 4096;
+        const maxArea = mobile ? 5_500_000 : 12_000_000;
+        let renderScale = Math.max(0.1, desiredScale);
+        const maxEdgeScale = maxEdge / Math.max(baseViewport.width, baseViewport.height);
+        if (renderScale > maxEdgeScale) renderScale = maxEdgeScale;
+        const areaAtScale = baseViewport.width * renderScale * (baseViewport.height * renderScale);
+        if (areaAtScale > maxArea) renderScale *= Math.sqrt(maxArea / areaAtScale);
+        const pixelWidth = Math.max(1, Math.floor(baseViewport.width * renderScale));
+        const pixelHeight = Math.max(1, Math.floor(baseViewport.height * renderScale));
         const renderViewport = page.getViewport({ scale: renderScale, rotation: effectiveRotation });
 
         offscreen = document.createElement('canvas');
-        offscreen.width = Math.max(1, Math.min(safeBudget.pixelWidth, Math.round(renderViewport.width)));
-        offscreen.height = Math.max(1, Math.min(safeBudget.pixelHeight, Math.round(renderViewport.height)));
+        offscreen.width = Math.max(1, Math.min(pixelWidth, Math.round(renderViewport.width)));
+        offscreen.height = Math.max(1, Math.min(pixelHeight, Math.round(renderViewport.height)));
 
         const offCtx = offscreen.getContext('2d', { alpha: false, willReadFrequently: true });
         if (!offCtx) return;
@@ -391,14 +386,14 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       }
     };
 
-    const SETTLE_BASE_MS = 100;
+    const SETTLE_BASE_MS = 80;
     const settledBaseDpr = Math.min(
       typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
-      2.0
+      2.5
     );
 
-    if (!renderedRef.current && settledBaseDpr > 1.2) {
-      renderBaseLayer({ dprOverride: 1.15, extractText: false });
+    if (!renderedRef.current && settledBaseDpr > 1.35) {
+      renderBaseLayer({ dprOverride: 1.35, extractText: false });
     }
 
     debounceTimer = window.setTimeout(() => {
@@ -491,23 +486,27 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
         const baseDisplayScale = Math.max(0.25, stableBaseWidth / nextBaseWidth);
 
         const mobile = isMobileViewport();
-        const targetDPR = Math.min(
-          zoomScale * (typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5),
-          3.0
+        // Crisp High-DPR formula: min(dpr || 1.5, 2.5) * min(zoom, 2.2) with safe mobile/desktop GPU ceilings
+        const baseDpr = Math.min(
+          typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5,
+          2.5
         );
+        const targetDPR = baseDpr * Math.min(zoomScale, 2.2);
         const desiredScale = baseDisplayScale * targetDPR;
-        const safeBudget = computeSafeCanvasBudget({
-          baseWidth: baseViewport.width,
-          baseHeight: baseViewport.height,
-          desiredScale,
-          isMobile: mobile,
-        });
-        const renderScale = Math.max(0.1, safeBudget.renderScale);
+        const maxEdge = mobile ? 3200 : 4096;
+        const maxArea = mobile ? 7_500_000 : 12_000_000;
+        let renderScale = Math.max(0.1, desiredScale);
+        const maxEdgeScale = maxEdge / Math.max(baseViewport.width, baseViewport.height);
+        if (renderScale > maxEdgeScale) renderScale = maxEdgeScale;
+        const areaAtScale = baseViewport.width * renderScale * (baseViewport.height * renderScale);
+        if (areaAtScale > maxArea) renderScale *= Math.sqrt(maxArea / areaAtScale);
+        const pixelWidth = Math.max(1, Math.floor(baseViewport.width * renderScale));
+        const pixelHeight = Math.max(1, Math.floor(baseViewport.height * renderScale));
         const renderViewport = page.getViewport({ scale: renderScale, rotation: effectiveRotation });
 
         hiResOffscreen = document.createElement('canvas');
-        hiResOffscreen.width = Math.max(1, Math.min(safeBudget.pixelWidth, Math.round(renderViewport.width)));
-        hiResOffscreen.height = Math.max(1, Math.min(safeBudget.pixelHeight, Math.round(renderViewport.height)));
+        hiResOffscreen.width = Math.max(1, Math.min(pixelWidth, Math.round(renderViewport.width)));
+        hiResOffscreen.height = Math.max(1, Math.min(pixelHeight, Math.round(renderViewport.height)));
 
         const hiCtx = hiResOffscreen.getContext('2d', { alpha: false });
         if (!hiCtx) return;
@@ -552,7 +551,7 @@ const ReaderPageCanvas = React.memo(function ReaderPageCanvas({
       }
     };
 
-    const HIRES_DEBOUNCE_MS = 160;
+    const HIRES_DEBOUNCE_MS = 120;
     settleTimer = window.setTimeout(() => {
       settleTimer = 0;
       if (!cancelled) {

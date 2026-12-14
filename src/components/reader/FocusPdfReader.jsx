@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -524,7 +525,7 @@ export default function FocusPdfReader({
     };
   }, []);
 
-  // Single-frame atomic scroll restoration after focal zoom commit
+  // Fallback atomic scroll restoration when zoom changes via keyboard/external state
   useLayoutEffect(() => {
     const pending = pendingScrollCommitRef.current;
     const container = scrollContainerRef.current;
@@ -538,13 +539,21 @@ export default function FocusPdfReader({
       let targetScrollLeft = pending.targetScrollLeft;
       let targetScrollTop = pending.targetScrollTop;
 
-      if (pending.anchorPageNum != null && pending.pageU != null && pending.pageV != null) {
-        const pageEl = pageRefsMap.current.get(pending.anchorPageNum);
-        if (pageEl && pageEl.offsetWidth > 0 && pageEl.offsetHeight > 0) {
-          const newContentX = pageEl.offsetLeft + pending.pageU * pageEl.offsetWidth;
-          const newContentY = pageEl.offsetTop + pending.pageV * pageEl.offsetHeight;
-          targetScrollLeft = Math.max(0, Math.round(newContentX - pending.focalX - (pending.panDx || 0)));
-          targetScrollTop = Math.max(0, Math.round(newContentY - pending.focalY - (pending.panDy || 0)));
+      if (wrapper && pending.anchorPageNum != null && pending.pageU != null && pending.pageV != null) {
+        const pageEl =
+          pageRefsMap.current.get(pending.anchorPageNum) ||
+          container.querySelector(`[data-page-number="${pending.anchorPageNum}"]`);
+        if (pageEl) {
+          const wrapRect = wrapper.getBoundingClientRect();
+          const pageRect = pageEl.getBoundingClientRect();
+          if (pageRect.width > 0 && pageRect.height > 0) {
+            const pageLeftInScroll = pageRect.left - wrapRect.left;
+            const pageTopInScroll = pageRect.top - wrapRect.top;
+            const newContentX = pageLeftInScroll + pending.pageU * pageRect.width;
+            const newContentY = pageTopInScroll + pending.pageV * pageRect.height;
+            targetScrollLeft = Math.max(0, Math.round(newContentX - pending.focalX - (pending.panDx || 0)));
+            targetScrollTop = Math.max(0, Math.round(newContentY - pending.focalY - (pending.panDy || 0)));
+          }
         }
       }
 
@@ -1104,32 +1113,27 @@ export default function FocusPdfReader({
     const container = scrollContainerRef.current;
     if (!container) return null;
     const rect = container.getBoundingClientRect();
-    const focalX = (Number.isFinite(focalClientX) ? focalClientX : rect.left + rect.width / 2) - rect.left;
-    const focalY = (Number.isFinite(focalClientY) ? focalClientY : rect.top + rect.height / 2) - rect.top;
+    const cx = Number.isFinite(focalClientX) ? focalClientX : rect.left + rect.width / 2;
+    const cy = Number.isFinite(focalClientY) ? focalClientY : rect.top + rect.height / 2;
+    const focalX = cx - rect.left;
+    const focalY = cy - rect.top;
     const startScrollLeft = container.scrollLeft;
     const startScrollTop = container.scrollTop;
     const contentX = startScrollLeft + focalX;
     const contentY = startScrollTop + focalY;
 
-    let bestPageNum = currentPageRef.current || 1;
-    let bestDist = Infinity;
-    pageRefsMap.current.forEach((el, pNum) => {
-      if (!el) return;
-      const pTop = el.offsetTop;
-      const pBottom = pTop + el.offsetHeight;
-      const dist =
-        contentY < pTop ? pTop - contentY : contentY > pBottom ? contentY - pBottom : 0;
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestPageNum = pNum;
-      }
-    });
+    // Resolve exact page under focal screen Y using DOM bounding rects (immune to offsetParent/gap drift)
+    const bestPageNum =
+      resolvePageAtViewportPoint(cy, container) || Math.max(1, Number(currentPageRef.current) || 1);
+    const pageEl =
+      pageRefsMap.current.get(bestPageNum) ||
+      container.querySelector(`[data-page-number="${bestPageNum}"]`);
+    const pageRect = pageEl?.getBoundingClientRect?.() || null;
 
-    const pageEl = pageRefsMap.current.get(bestPageNum);
     const pageU =
-      pageEl && pageEl.offsetWidth > 0 ? (contentX - pageEl.offsetLeft) / pageEl.offsetWidth : null;
+      pageRect && pageRect.width > 0 ? (cx - pageRect.left) / pageRect.width : null;
     const pageV =
-      pageEl && pageEl.offsetHeight > 0 ? (contentY - pageEl.offsetTop) / pageEl.offsetHeight : null;
+      pageRect && pageRect.height > 0 ? (cy - pageRect.top) / pageRect.height : null;
 
     return {
       containerLeft: rect.left,
@@ -1140,7 +1144,7 @@ export default function FocusPdfReader({
       startScrollTop,
       contentX,
       contentY,
-      anchorPageNum: pageEl ? bestPageNum : null,
+      anchorPageNum: pageRect ? bestPageNum : null,
       pageU,
       pageV,
     };
@@ -1176,13 +1180,13 @@ export default function FocusPdfReader({
       const nextScale = clampZoom(targetScale);
       const prevScale = zoomRef.current;
       const container = scrollContainerRef.current;
+      const wrapper = pagesWrapperRef.current;
 
       if (showBadge) {
         showTransientZoomBadge(nextScale);
       }
 
       if (Math.abs(nextScale - prevScale) < 0.002) {
-        const wrapper = pagesWrapperRef.current;
         if (wrapper) {
           wrapper.style.transform = '';
           wrapper.style.willChange = '';
@@ -1190,38 +1194,69 @@ export default function FocusPdfReader({
         return;
       }
 
-      if (container) {
-        const anchor = preCapturedAnchor || captureAnchorForPoint(focalClientX, focalClientY);
-        const rect = container.getBoundingClientRect();
-        const cx = Number.isFinite(focalClientX) ? focalClientX : rect.left + rect.width / 2;
-        const cy = Number.isFinite(focalClientY) ? focalClientY : rect.top + rect.height / 2;
-        const fallback = computeFocalScrollAfterZoom({
-          prevScale,
-          nextScale,
-          focalClientX: cx,
-          focalClientY: cy,
-          containerLeft: anchor ? anchor.containerLeft : rect.left,
-          containerTop: anchor ? anchor.containerTop : rect.top,
-          scrollLeft: anchor ? anchor.startScrollLeft : container.scrollLeft,
-          scrollTop: anchor ? anchor.startScrollTop : container.scrollTop,
-          extraPanX,
-          extraPanY,
-        });
-        pendingScrollCommitRef.current = {
-          targetScrollLeft: fallback.scrollLeft,
-          targetScrollTop: fallback.scrollTop,
-          anchorPageNum: anchor?.anchorPageNum ?? null,
-          pageU: anchor?.pageU ?? null,
-          pageV: anchor?.pageV ?? null,
-          focalX: anchor ? anchor.focalX : cx - rect.left,
-          focalY: anchor ? anchor.focalY : cy - rect.top,
-          panDx: extraPanX,
-          panDy: extraPanY,
-        };
+      const anchor = container
+        ? preCapturedAnchor || captureAnchorForPoint(focalClientX, focalClientY)
+        : null;
+      const rect = container ? container.getBoundingClientRect() : null;
+      const cx = rect && Number.isFinite(focalClientX) ? focalClientX : rect ? rect.left + rect.width / 2 : 0;
+      const cy = rect && Number.isFinite(focalClientY) ? focalClientY : rect ? rect.top + rect.height / 2 : 0;
+
+      const fallback = container && rect
+        ? computeFocalScrollAfterZoom({
+            prevScale,
+            nextScale,
+            focalClientX: cx,
+            focalClientY: cy,
+            containerLeft: anchor ? anchor.containerLeft : rect.left,
+            containerTop: anchor ? anchor.containerTop : rect.top,
+            scrollLeft: anchor ? anchor.startScrollLeft : container.scrollLeft,
+            scrollTop: anchor ? anchor.startScrollTop : container.scrollTop,
+            extraPanX,
+            extraPanY,
+          })
+        : { scrollLeft: 0, scrollTop: 0 };
+
+      // Clear live GPU transform and commit React layout synchronously in ONE frame (zero 1-frame snap or page jump)
+      if (wrapper) {
+        wrapper.style.transform = '';
+        wrapper.style.willChange = '';
       }
 
-      zoomRef.current = nextScale;
-      setZoom(nextScale);
+      pendingScrollCommitRef.current = null;
+      flushSync(() => {
+        zoomRef.current = nextScale;
+        setZoom(nextScale);
+      });
+
+      if (container && wrapper) {
+        let targetScrollLeft = fallback.scrollLeft;
+        let targetScrollTop = fallback.scrollTop;
+
+        if (anchor && anchor.anchorPageNum != null && anchor.pageU != null && anchor.pageV != null) {
+          const pageEl =
+            pageRefsMap.current.get(anchor.anchorPageNum) ||
+            container.querySelector(`[data-page-number="${anchor.anchorPageNum}"]`);
+          if (pageEl) {
+            const wrapRect = wrapper.getBoundingClientRect();
+            const pageRect = pageEl.getBoundingClientRect();
+            if (pageRect.width > 0 && pageRect.height > 0) {
+              const pageLeftInScroll = pageRect.left - wrapRect.left;
+              const pageTopInScroll = pageRect.top - wrapRect.top;
+              const newContentX = pageLeftInScroll + anchor.pageU * pageRect.width;
+              const newContentY = pageTopInScroll + anchor.pageV * pageRect.height;
+              targetScrollLeft = Math.max(0, Math.round(newContentX - anchor.focalX - extraPanX));
+              targetScrollTop = Math.max(0, Math.round(newContentY - anchor.focalY - extraPanY));
+            }
+          }
+        }
+
+        if (nextScale <= 1.005) {
+          targetScrollLeft = 0;
+        }
+        lastScrollTopRef.current = targetScrollTop;
+        container.scrollLeft = targetScrollLeft;
+        container.scrollTop = targetScrollTop;
+      }
     },
     [captureAnchorForPoint, showTransientZoomBadge]
   );
@@ -1549,13 +1584,16 @@ export default function FocusPdfReader({
         const existing = prev.find((item) => item.id === updatedItem.id);
         const prevPage = Number(existing?.pageNumber) || 1;
         const nextPage = Math.max(1, Number(updatedItem.pageNumber) || prevPage);
-        // When an element is moved onto a different page via cross-page drag, place it at top of that page's layer stack
-        const nextZ =
-          existing && nextPage !== prevPage
-            ? getNextPageTopZIndex(prev, nextPage)
-            : updatedItem.zIndex;
+        // When an element moves onto a different page via cross-page drag, strip stale pageId
+        // and place it at the top of the destination page's layer stack atomically
+        const isPageChange = Boolean(existing && nextPage !== prevPage);
+        const nextZ = isPageChange
+          ? getNextPageTopZIndex(prev, nextPage)
+          : updatedItem.zIndex;
+        const { pageId: existingPageId, page: _omitPage, ...cleanUpdated } = updatedItem;
         const resolved = {
-          ...updatedItem,
+          ...cleanUpdated,
+          ...(isPageChange ? {} : existingPageId ? { pageId: existingPageId } : {}),
           pageNumber: nextPage,
           ...(typeof nextZ === 'number' ? { zIndex: nextZ } : {}),
         };
@@ -1603,10 +1641,11 @@ export default function FocusPdfReader({
   const handleCopyAnnotation = useCallback(
     (item) => {
       if (!item) return;
-      // Store purely visual properties independently of source page so pasting never targets source page
+      // Store purely visual properties independently of source page & pageId so pasting never targets source page
       const {
         id: _omitId,
         page: _omitPage,
+        pageId: _omitPageId,
         pageNumber: _omitPageNumber,
         locked: _omitLocked,
         createdAt: _omitCreatedAt,
@@ -2878,10 +2917,10 @@ export default function FocusPdfReader({
     };
   }, []);
 
-  // Smart Double-Tap Zoom: <= 1.05 -> 2.2x (220%), > 1.05 -> 1.0x (100%)
+  // Smart Double-Tap Zoom: <= 1.05 -> 2.0x (200%), > 1.05 -> 1.0x (100%)
   const computeSmartDoubleTapZoom = useCallback((currentZoom) => {
     const z = Number(currentZoom) || 1.0;
-    return z <= 1.05 ? 2.2 : 1.0;
+    return z <= 1.05 ? 2.0 : 1.0;
   }, []);
 
   const doubleTapAnimRafRef = useRef(null);
@@ -2933,8 +2972,7 @@ export default function FocusPdfReader({
           doubleTapAnimRafRef.current = window.requestAnimationFrame(step);
         } else {
           doubleTapAnimRafRef.current = null;
-          wrapper.style.transform = '';
-          wrapper.style.willChange = '';
+          // Commit synchronously via flushSync inside commitZoomAroundPoint (clears transform & sets exact scroll in 1 frame)
           commitZoomAroundPoint(goalScale, fx, fy, 0, 0, anchor, { showBadge });
         }
       };
@@ -3102,6 +3140,8 @@ export default function FocusPdfReader({
       if (isLaserModeRef.current) return;
 
       if (e.touches.length === 2 && pinchGestureRef.current) {
+        // Prevent browser scroll/zoom from fighting our 2-finger focal pinch transform
+        if (e.cancelable) e.preventDefault();
         const t0 = e.touches[0];
         const t1 = e.touches[1];
         const currentDist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY) || 1;
@@ -3150,7 +3190,7 @@ export default function FocusPdfReader({
 
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('touchstart', onTouchStart, { passive: true });
-    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     el.addEventListener('touchcancel', onTouchEnd, { passive: true });
 
@@ -4824,7 +4864,7 @@ export default function FocusPdfReader({
                   dir="ltr"
                   data-testid="reader-pages-wrapper"
                   style={{ transformOrigin: '0 0' }}
-                  className={`w-max min-w-full flex flex-col items-center gap-4 px-2.5 sm:px-6 pt-[calc(env(safe-area-inset-top,0px)+70px)] min-h-full ${
+                  className={`relative w-max min-w-full flex flex-col items-center gap-4 px-2.5 sm:px-6 pt-[calc(env(safe-area-inset-top,0px)+70px)] min-h-full ${
                     isEditMode
                       ? 'pb-[calc(10rem+env(safe-area-inset-bottom,0px))]'
                       : 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))]'

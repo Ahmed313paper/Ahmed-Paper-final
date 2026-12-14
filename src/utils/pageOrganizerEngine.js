@@ -29,8 +29,9 @@ export function normalizeRotationDelta(deg = 0) {
 }
 
 /**
- * Ensures every annotation has a stable `pageId` matching its `pageNumber`
- * and a consistent `pageNumber` matching its `pageId`'s current position.
+ * Ensures every annotation has a stable `pageId` matching its canonical `pageNumber`.
+ * `pageNumber` is authoritative during normal editing, cross-page drag transfer, and paste;
+ * `syncAnnotationPageNumbers` handles remapping `pageId -> pageNumber` during Page Organizer mutations.
  */
 export function bindAnnotationsToPageIds(annotations = [], pageDescriptors = []) {
   if (!Array.isArray(annotations) || !Array.isArray(pageDescriptors) || pageDescriptors.length === 0) {
@@ -44,21 +45,30 @@ export function bindAnnotationsToPageIds(annotations = [], pageDescriptors = [])
 
   return annotations.map((ann) => {
     if (!ann) return ann;
+    const explicitPage = Number(ann.pageNumber);
+    if (Number.isFinite(explicitPage) && explicitPage >= 1) {
+      const idx = Math.max(0, Math.min(pageDescriptors.length - 1, Math.floor(explicitPage) - 1));
+      const desc = pageDescriptors[idx];
+      if (ann.pageId === desc.pageId && ann.pageNumber === idx + 1) {
+        return ann;
+      }
+      return {
+        ...ann,
+        pageId: desc.pageId,
+        pageNumber: idx + 1,
+      };
+    }
     if (ann.pageId && pageIdToNum.has(ann.pageId)) {
       return {
         ...ann,
         pageNumber: pageIdToNum.get(ann.pageId),
       };
     }
-    const idx = Math.max(
-      0,
-      Math.min(pageDescriptors.length - 1, (Math.floor(Number(ann.pageNumber) || 1) - 1))
-    );
-    const desc = pageDescriptors[idx];
+    const desc = pageDescriptors[0];
     return {
       ...ann,
       pageId: desc.pageId,
-      pageNumber: idx + 1,
+      pageNumber: 1,
     };
   });
 }
